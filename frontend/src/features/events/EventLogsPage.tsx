@@ -14,7 +14,7 @@ import {
   Select
 } from "../../components/ui/Primitives";
 import { webhooksApi } from "../../services/api/endpoints";
-import type { EventSeverity } from "../../services/mediasoup/voiceEngine";
+import type { EventSeverity } from "../../services/media/mediaEngine";
 import { formatDateTime } from "../../utils/format";
 
 const SEVERITY_TONE: Record<EventSeverity, "info" | "success" | "warning" | "danger"> = {
@@ -46,7 +46,7 @@ export function EventLogsPage() {
     <div>
       <PageHeader
         title="Event Logs"
-        description="Real-time WebSocket signaling & WebRTC lifecycle events alongside persisted webhook delivery records (no credentials or tokens logged)."
+        description="Real-time LiveKit session lifecycle events alongside persisted webhook delivery records (no credentials or tokens logged)."
         actions={
           <div className="flex items-end gap-3">
             <div className="w-40">
@@ -73,8 +73,8 @@ export function EventLogsPage() {
       <div className="space-y-6">
         <Card>
           <CardHeader
-            title={`Live Media & Signaling Events (${filteredEvents.length})`}
-            description="Emitted directly by SignalingClient and VoiceEngine during WebRTC sessions."
+            title={`Live Media Events (${filteredEvents.length})`}
+            description="Emitted directly by the LiveKit MediaEngine during real-time sessions."
           />
           {filteredEvents.length === 0 ? (
             <div className="p-5">

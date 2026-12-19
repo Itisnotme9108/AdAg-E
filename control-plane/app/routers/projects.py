@@ -23,6 +23,7 @@ from app.schemas import (
     ApiKeyCreateRequest,
     ApiKeyCreatedResponse,
     ApiKeyResponse,
+    MediaConfig,
     ParticipantPermissions,
     ProjectCreateRequest,
     ProjectCredentialsResponse,
@@ -348,15 +349,22 @@ def list_project_rooms(
                 Participant.room_id == room.id, Participant.status == "joined"
             )
         )
+        media_cfg = (
+            MediaConfig(**room.media_config)
+            if room.media_config
+            else MediaConfig(audio=True, video=not room.audio_only, screen_share=not room.audio_only)
+        )
         results.append(
             RoomResponse(
                 id=room.id,
                 project_id=room.project_id,
                 external_name=room.external_name,
                 max_participants=room.max_participants,
-                audio_only=room.audio_only,
-                default_permissions=ParticipantPermissions(**room.default_permissions),
+                audio_only=(media_cfg.audio and not media_cfg.video and not media_cfg.screen_share),
+                media_config=media_cfg,
+                default_permissions=ParticipantPermissions.from_stored(room.default_permissions),
                 status=room.status,
+                provider=room.provider_name or "livekit",
                 expires_at=room.expires_at,
                 created_at=room.created_at,
                 closed_at=room.closed_at,

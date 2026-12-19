@@ -1,7 +1,7 @@
 {
-  "name": "@yourvoice/client-sdk",
+  "name": "@yourvideo/client-sdk",
   "version": "0.1.0",
-  "description": "Official audio-only WebRTC client SDK for YourVoice",
+  "description": "Official real-time audio/video client SDK for YourVideo (powered by LiveKit)",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -11,13 +11,17 @@
       "types": "./dist/index.d.ts"
     }
   },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "mediasoup-client": "^3.26.0"
+    "livekit-client": "^2.26.3"
   },
   "devDependencies": {
     "typescript": "^5.7.2",

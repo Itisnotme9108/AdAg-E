@@ -104,8 +104,8 @@ export function SettingsPage() {
               <dd className="font-mono text-zinc-200">{ENV.apiBaseUrl}</dd>
             </div>
             <div className="flex items-center justify-between py-3">
-              <dt className="text-zinc-400">Media WebSocket URL</dt>
-              <dd className="font-mono text-zinc-200">{ENV.mediaWsUrl}</dd>
+              <dt className="text-zinc-400">Media Provider</dt>
+              <dd className="font-mono text-zinc-200">LiveKit Cloud (backend-managed)</dd>
             </div>
           </dl>
         </Card>

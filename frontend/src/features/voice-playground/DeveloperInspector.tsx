@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { Badge, Button, Card, Select } from "../../components/ui/Primitives";
-import type { VoiceEngineSnapshot } from "../../services/mediasoup/voiceEngine";
+import type { MediaEngineSnapshot } from "../../services/media/mediaEngine";
 import type {
   AgentRuntimeStateEvent,
   AgentSession,
@@ -48,7 +48,7 @@ export function DeveloperInspector({
   activeAgent: AgentSession | null;
   liveAiState: AgentRuntimeStateEvent | null;
   liveAiUsage: AgentUsageEvent | null;
-  snapshot: VoiceEngineSnapshot;
+  snapshot: MediaEngineSnapshot;
   audioLevels: Record<string, number>;
   clientAudioPlayedMs: Record<string, number>;
   audioInputs: MediaDeviceInfo[];

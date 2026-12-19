@@ -17,15 +17,25 @@ import {
 } from "../../components/ui/Primitives";
 import { ApiError } from "../../services/api/client";
 import { projectsApi, roomsApi } from "../../services/api/endpoints";
-import type { ParticipantPermissions } from "../../types/api";
+import type { MediaConfig, ParticipantPermissions } from "../../types/api";
 import { formatDateTime, shortUuid } from "../../utils/format";
 
+const DEFAULT_MEDIA_CONFIG: MediaConfig = {
+  audio: true,
+  video: true,
+  screen_share: true
+};
+
 const DEFAULT_PERMS: ParticipantPermissions = {
-  join: true,
-  publish_audio: true,
-  subscribe_audio: true,
-  mute_self: true,
-  disconnect_participant: false
+  can_join: true,
+  can_publish: true,
+  can_publish_audio: true,
+  can_publish_video: true,
+  can_share_screen: true,
+  can_subscribe: true,
+  can_mute_self: true,
+  can_disconnect_participants: false,
+  can_manage_room: false
 };
 
 export function RoomsPage() {
@@ -39,6 +49,7 @@ export function RoomsPage() {
   const [externalName, setExternalName] = useState("");
   const [maxParticipants, setMaxParticipants] = useState(16);
   const [ttlSeconds, setTtlSeconds] = useState(7200);
+  const [mediaConfig, setMediaConfig] = useState<MediaConfig>(DEFAULT_MEDIA_CONFIG);
   const [perms, setPerms] = useState<ParticipantPermissions>(DEFAULT_PERMS);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -60,7 +71,7 @@ export function RoomsPage() {
         project_id: createProjectId || undefined,
         external_name: externalName.trim() || undefined,
         max_participants: Number(maxParticipants),
-        audio_only: true,
+        media_config: mediaConfig,
         ttl_seconds: Number(ttlSeconds),
         default_permissions: perms
       }),
@@ -89,7 +100,7 @@ export function RoomsPage() {
     <div>
       <PageHeader
         title="Rooms"
-        description="Provision audio-only WebRTC SFU rooms, configure participant permissions, and inspect active sessions."
+        description="Provision real-time audio/video rooms on LiveKit Cloud, configure permissions, and inspect active sessions."
         actions={
           <div className="flex flex-wrap items-end gap-3">
             <div className="w-56">
@@ -146,8 +157,8 @@ export function RoomsPage() {
           title="No rooms found"
           description={
             (projectsQuery.data ?? []).length === 0
-              ? "Create a project first before creating voice rooms."
-              : "Create a room to mint signed participant tokens and connect over mediasoup WebRTC."
+              ? "Create a project first before creating rooms."
+              : "Create a room to mint signed participant tokens and connect over LiveKit Cloud."
           }
           action={
             (projectsQuery.data ?? []).length > 0 ? (
@@ -218,8 +229,8 @@ export function RoomsPage() {
 
       <Modal
         open={createOpen}
-        title="Create Audio Room"
-        description="Creates an audio-only (Opus 48kHz) room under the selected project."
+        title="Create Room"
+        description="Creates a real-time audio/video room under the selected project."
         onClose={() => {
           setCreateOpen(false);
           setFormError(null);
@@ -261,15 +272,41 @@ export function RoomsPage() {
           </div>
 
           <div className="space-y-2 rounded-md border border-white/10 bg-[#0b0c10] p-3">
+            <div className="text-[11px] font-medium text-zinc-300">Room Media Capabilities</div>
+            <div className="grid grid-cols-3 gap-2 text-xs text-zinc-300">
+              {(
+                [
+                  ["audio", "Audio"],
+                  ["video", "Video"],
+                  ["screen_share", "Screen Share"]
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={mediaConfig[key]}
+                    onChange={(e) => setMediaConfig((m) => ({ ...m, [key]: e.target.checked }))}
+                    className="rounded border-zinc-700 bg-zinc-900 text-violet-500"
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2 rounded-md border border-white/10 bg-[#0b0c10] p-3">
             <div className="text-[11px] font-medium text-zinc-300">Default Participant Permissions</div>
             <div className="grid grid-cols-2 gap-2 text-xs text-zinc-300">
               {(
                 [
-                  ["join", "Allow join"],
-                  ["publish_audio", "Publish audio"],
-                  ["subscribe_audio", "Subscribe audio"],
-                  ["mute_self", "Mute self"],
-                  ["disconnect_participant", "Disconnect others"]
+                  ["can_join", "Allow join"],
+                  ["can_publish", "Allow publish"],
+                  ["can_publish_audio", "Publish audio"],
+                  ["can_publish_video", "Publish video"],
+                  ["can_share_screen", "Share screen"],
+                  ["can_subscribe", "Subscribe"],
+                  ["can_mute_self", "Mute self"],
+                  ["can_disconnect_participants", "Disconnect others"]
                 ] as const
               ).map(([key, label]) => (
                 <label key={key} className="flex items-center gap-2">

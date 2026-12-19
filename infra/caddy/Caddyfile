@@ -11,18 +11,18 @@
 		respond "Forbidden" 403
 	}
 
-	# WebSocket signaling -> Media Plane (wss:// -> ws://)
-	handle /ws* {
-		reverse_proxy media-plane:3001
+	# Never expose Prometheus metrics on public ingress
+	handle /metrics {
+		respond "Forbidden" 403
 	}
 
-	# Control Plane REST API & health/docs
+	# Control Plane REST API, LiveKit webhooks, health, and OpenAPI docs
 	@control_api path /v1/* /health /ready /docs* /openapi.json /redoc*
 	handle @control_api {
 		reverse_proxy control-plane:8000
 	}
 
-	# Playground UI
+	# Developer Playground UI
 	handle {
 		reverse_proxy playground:5173
 	}

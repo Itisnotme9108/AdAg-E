@@ -10,12 +10,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.adapters.livekit import get_media_provider
+from app.adapters.media_provider import MediaProviderError, run_provider_async
 from app.audit import record_audit_log
 from app.billing import enforce_agent_start_quota
 from app.config import get_settings
 from app.db import get_db
 from app.models import AccessToken, AgentSession, AgentTranscript, Participant, Room, RoomSession
-from app.routers.rooms import _authorize_room_access
+from app.routers.rooms import _authorize_room_access, _ensure_utc
 from app.schemas import (
     AgentSessionResponse,
     AgentStartRequest,
@@ -27,15 +29,17 @@ from app.schemas import (
 )
 from app.security import (
     AuthContext,
-    create_room_access_token,
     enforce_rate_limit,
+    generate_opaque_provider_identity,
+    generate_provider_room_name,
     get_auth_context,
+    hmac_hash,
     resolve_authorized_project,
     revoke_room_tokens,
 )
 from app.webhooks import enqueue_webhook_event
 
-logger = logging.getLogger("yourvoice.agents")
+logger = logging.getLogger("yourvideo.agents")
 
 router = APIRouter(
     prefix="/v1/agents",
@@ -189,46 +193,66 @@ def start_agent(
 
     now = datetime.now(timezone.utc)
     agent_id = uuid.uuid4()
+    participant_id = uuid.uuid4()
     ext_user_id = f"ai_agent_{agent_id.hex[:10]}"
+    provider_identity = generate_opaque_provider_identity(participant_id)
     perms = ParticipantPermissions(
-        join=True,
-        publish_audio=True,
-        subscribe_audio=True,
-        mute_self=True,
-        disconnect_participant=False,
+        can_join=True,
+        can_publish=True,
+        can_publish_audio=True,
+        can_publish_video=False,
+        can_share_screen=False,
+        can_subscribe=True,
+        can_mute_self=True,
+        can_disconnect_participants=False,
+        can_manage_room=False,
     )
 
     participant = Participant(
+        id=participant_id,
         project_id=room.project_id,
         room_id=room.id,
         external_user_id=ext_user_id,
+        provider_participant_id=provider_identity,
         display_name=payload.config.display_name.strip(),
         participant_type="ai_agent",
         permissions=perms.model_dump(),
+        published_media_types=[],
         status="invited",
     )
     db.add(participant)
     db.flush()
 
-    ttl = max(60, min(3600, int((room.expires_at - now).total_seconds())))
-    token, jti, token_hash, expires_at = create_room_access_token(
-        project_id=room.project_id,
-        room_id=room.id,
-        participant_uuid=participant.id,
-        external_user_id=ext_user_id,
-        display_name=participant.display_name,
-        permissions=perms,
-        ttl_seconds=ttl,
-    )
+    settings = get_settings()
+    provider_room_name = room.provider_room_name or generate_provider_room_name(room.project_id, room.id)
+    ttl = max(60, min(settings.room_token_max_ttl_seconds, int((_ensure_utc(room.expires_at) - now).total_seconds())))
+    provider = get_media_provider()
+    try:
+        token_result = provider.create_participant_token(
+            room_name=provider_room_name,
+            identity=provider_identity,
+            display_name=participant.display_name,
+            permissions=perms.to_provider_permissions(),
+            ttl_seconds=ttl,
+        )
+    except MediaProviderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Unable to mint media provider token for AI agent: {exc.code}",
+        ) from exc
+
+    jti = uuid.uuid4().hex
     db.add(
         AccessToken(
             project_id=room.project_id,
             room_id=room.id,
             participant_id=participant.id,
+            provider_name=token_result.provider_name,
+            provider_identity=provider_identity,
             jti=jti,
-            token_hash=token_hash,
+            token_hash=hmac_hash(token_result.token, settings.token_signing_secret),
             permissions=perms.model_dump(),
-            expires_at=expires_at,
+            expires_at=token_result.expires_at,
         )
     )
 
@@ -266,7 +290,7 @@ def start_agent(
         action="agent.started",
         resource_type="agent_session",
         resource_id=str(agent.id),
-        details={"room_id": str(room.id), "language": payload.config.language},
+        details={"room_id": str(room.id), "language": payload.config.language, "provider": token_result.provider_name},
         request=request,
     )
     enqueue_webhook_event(
@@ -295,8 +319,11 @@ def start_agent(
             "participant_id": str(participant.id),
             "external_user_id": ext_user_id,
             "max_participants": room.max_participants,
-            "room_expires_at": room.expires_at.isoformat(),
-            "token": token,
+            "room_expires_at": _ensure_utc(room.expires_at).isoformat(),
+            "token": token_result.token,
+            "provider_url": token_result.provider_url,
+            "provider_room_name": provider_room_name,
+            "provider_identity": provider_identity,
             "config": payload.config.model_dump(),
         },
         timeout=10.0,
@@ -320,9 +347,7 @@ def start_agent(
         revoke_room_tokens(db, agent.room_id, participant_id=agent.participant_id)
         db.commit()
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE
-            if err_status is None
-            else err_status,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE if err_status is None else err_status,
             detail=agent.error_message,
         )
 
@@ -345,9 +370,9 @@ def stop_agent(
         agent = db.get(AgentSession, payload.agent_id)
         if not agent:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent session not found")
-        _authorize_room_access(db, ctx, agent.room_id, for_update=True)
+        room = _authorize_room_access(db, ctx, agent.room_id, for_update=True)
     elif payload.room_id is not None:
-        _authorize_room_access(db, ctx, payload.room_id, for_update=True)
+        room = _authorize_room_access(db, ctx, payload.room_id, for_update=True)
         agent = db.scalar(
             select(AgentSession)
             .where(
@@ -365,14 +390,14 @@ def stop_agent(
         )
 
     now = datetime.now(timezone.utc)
+    participant = db.get(Participant, agent.participant_id)
     if agent.status not in ("stopped", "failed"):
         agent.status = "stopped"
         agent.ended_at = now
         revoke_room_tokens(db, agent.room_id, participant_id=agent.participant_id)
-        p = db.get(Participant, agent.participant_id)
-        if p and p.status != "left":
-            p.status = "left"
-            p.left_at = now
+        if participant and participant.status != "left":
+            participant.status = "left"
+            participant.left_at = now
 
         actor_id = str(ctx.api_key.id) if ctx.api_key else str(ctx.user.id)  # type: ignore[union-attr]
         record_audit_log(
@@ -402,16 +427,16 @@ def stop_agent(
         db.refresh(agent)
 
     _notify_ai_runtime("POST", f"/internal/v1/sessions/{agent.id}/stop", {"reason": payload.reason})
-    settings = get_settings()
-    try:
-        httpx.post(
-            f"{settings.media_internal_url}/internal/rooms/{agent.room_id}/ai-bridge/detach",
-            headers={"X-Internal-Secret": settings.internal_api_secret},
-            json={"participant_id": str(agent.participant_id)},
-            timeout=2.0,
-        )
-    except Exception:
-        pass
+    if room.provider_room_name and participant and participant.provider_participant_id:
+        try:
+            run_provider_async(
+                get_media_provider().remove_participant(
+                    room_name=room.provider_room_name,
+                    identity=participant.provider_participant_id,
+                )
+            )
+        except MediaProviderError:
+            pass
 
     return _to_agent_response(agent)
 

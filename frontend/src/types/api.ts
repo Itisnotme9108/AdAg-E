@@ -1,17 +1,31 @@
+export interface MediaConfig {
+  audio: boolean;
+  video: boolean;
+  screen_share: boolean;
+}
+
 export interface ParticipantPermissions {
-  join: boolean;
-  publish_audio: boolean;
-  subscribe_audio: boolean;
-  mute_self: boolean;
-  disconnect_participant: boolean;
+  can_join: boolean;
+  can_publish: boolean;
+  can_publish_audio: boolean;
+  can_publish_video: boolean;
+  can_share_screen: boolean;
+  can_subscribe: boolean;
+  can_mute_self: boolean;
+  can_disconnect_participants: boolean;
+  can_manage_room: boolean;
 }
 
 export interface CamelParticipantPermissions {
-  join: boolean;
-  publishAudio: boolean;
-  subscribeAudio: boolean;
-  muteSelf: boolean;
-  disconnectParticipant: boolean;
+  canJoin: boolean;
+  canPublish: boolean;
+  canPublishAudio: boolean;
+  canPublishVideo: boolean;
+  canShareScreen: boolean;
+  canSubscribe: boolean;
+  canMuteSelf: boolean;
+  canDisconnectParticipants: boolean;
+  canManageRoom: boolean;
 }
 
 export interface User {
@@ -74,8 +88,10 @@ export interface Room {
   external_name: string | null;
   max_participants: number;
   audio_only: boolean;
+  media_config: MediaConfig;
   default_permissions: ParticipantPermissions;
   status: "active" | "closed" | "expired" | "failed" | string;
+  provider: string;
   expires_at: string;
   created_at: string;
   closed_at: string | null;
@@ -86,7 +102,8 @@ export interface RoomCreatePayload {
   project_id?: string;
   external_name?: string | null;
   max_participants: number;
-  audio_only: true;
+  media_config?: MediaConfig;
+  audio_only?: boolean;
   ttl_seconds: number;
   default_permissions: ParticipantPermissions;
 }
@@ -94,6 +111,7 @@ export interface RoomCreatePayload {
 export interface RoomUpdatePayload {
   external_name?: string | null;
   max_participants?: number;
+  media_config?: MediaConfig;
   ttl_seconds?: number;
   default_permissions?: ParticipantPermissions;
 }
@@ -119,9 +137,12 @@ export interface RoomJoinResponse {
   external_user_id: string;
   display_name: string;
   token: string;
+  token_id: string;
   expires_at: string;
-  signaling_url: string;
-  ice_servers: IceServer[];
+  provider_url: string;
+  provider: string;
+  simulated: boolean;
+  media_config: MediaConfig;
   permissions: ParticipantPermissions;
 }
 
@@ -270,31 +291,21 @@ export interface UsageExportJson {
   line_items: UsageExportLineItem[];
 }
 
+export interface MediaProviderHealth {
+  provider: string;
+  configured: boolean;
+  ok: boolean;
+  simulated: boolean;
+  latency_ms?: number | null;
+  active_room_count?: number | null;
+  detail?: string | null;
+}
+
 export interface ReadyHealth {
   status: "ready" | "not_ready" | string;
   postgres: { ok: boolean };
   redis: { ok: boolean };
-}
-
-export interface MediaPlaneMetrics {
-  reachable: boolean;
-  nodeId?: string;
-  draining?: boolean;
-  activeRooms?: number;
-  activeParticipants?: number;
-  connectionFailures?: number;
-  mediaServerErrors?: number;
-  audioProducerCount?: number;
-  audioConsumerCount?: number;
-  packetLossRatio?: number;
-  avgRttMs?: number;
-  cpuPercent?: number;
-  memoryRssMb?: number;
-  iceStates?: Record<string, number>;
-  transportStates?: Record<string, number>;
-  workerPids?: number[];
-  status_code?: number;
-  error?: string;
+  media_provider?: MediaProviderHealth;
 }
 
 export interface ControlHealthV1 {
@@ -305,14 +316,7 @@ export interface ControlHealthV1 {
     active_rooms: number | null;
     joined_participants: number | null;
   };
-  media_plane: MediaPlaneMetrics;
-}
-
-export interface MediaHealth {
-  status: "ok" | "degraded" | string;
-  service: string;
-  workers: number;
-  redis: { ok: boolean };
+  media_provider: MediaProviderHealth;
 }
 
 export interface OpenApiOperation {

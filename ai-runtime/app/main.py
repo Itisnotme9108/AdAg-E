@@ -39,7 +39,7 @@ async def lifespan(_app: FastAPI):
         await close_http_clients()
 
 
-app = FastAPI(title="YourVoice AI Runtime", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="YourVideo AI Runtime", version="0.1.0", lifespan=lifespan)
 
 
 class StartSessionRequest(BaseModel):
@@ -71,7 +71,7 @@ class AudioTurnRequest(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "service": "yourvoice-ai-runtime",
+        "service": "yourvideo-ai-runtime",
         "active_sessions": len(_sessions),
     }
 

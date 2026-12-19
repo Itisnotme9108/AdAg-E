@@ -1,18 +1,24 @@
-export { YourVoiceClient } from "./client.js";
+export { YourVideoClient } from "./client.js";
 export {
-  PROTOCOL_VERSION,
-  YourVoiceError,
+  YourVideoError,
   type ConnectOptions,
-  type ConnectionQualityReport,
+  type ConnectionQualityEvent,
   type ConnectionState,
   type ConnectionStatsSnapshot,
+  type JoinRoomOptions,
+  type LocalTrackEvent,
+  type MediaConfig,
+  type MediaDeviceList,
   type NetworkQualityLevel,
   type ParticipantInfo,
   type ParticipantPermissions,
-  type RemoteAudioTrackEvent,
+  type RemoteTrackEvent,
   type RoomClosedEvent,
-  type SpeakerVolumeInfo,
-  type TrackUnsubscribedEvent,
-  type YourVoiceClientOptions,
-  type YourVoiceEventMap
+  type RoomJoinApiResponse,
+  type SpeakerInfo,
+  type TrackKind,
+  type TrackMuteEvent,
+  type TrackSource,
+  type YourVideoClientOptions,
+  type YourVideoEventMap
 } from "./types.js";

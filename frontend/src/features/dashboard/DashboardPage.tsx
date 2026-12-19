@@ -109,7 +109,7 @@ export function DashboardPage() {
     <div>
       <PageHeader
         title="Platform Overview"
-        description="Real-time control plane, mediasoup SFU health, and active workspace inventory."
+        description="Real-time control plane, LiveKit provider health, and active workspace inventory."
         actions={
           <div className="flex items-center gap-3">
             {projects.length > 0 && (
@@ -169,7 +169,7 @@ export function DashboardPage() {
             {roomsQuery.isLoading ? "—" : activeRooms.length}
           </div>
           <div className="mt-1 text-[11px] text-zinc-500">
-            {rooms.length} total rooms · {health?.media_plane.activeRooms ?? 0} SFU routers live
+            {rooms.length} total rooms · {health?.media_provider.active_room_count ?? 0} provider rooms live
           </div>
         </Card>
 
@@ -181,7 +181,7 @@ export function DashboardPage() {
           <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-white">
             {healthQuery.isLoading
               ? "—"
-              : `${activeSessions.length} / ${health?.media_plane.activeParticipants ?? 0}`}
+              : `${activeSessions.length} / ${health?.database_counts.joined_participants ?? 0}`}
           </div>
           <div className="mt-1 text-[11px] text-zinc-500">
             {health?.database_counts.joined_participants ?? 0} DB joined participants
@@ -201,7 +201,8 @@ export function DashboardPage() {
           </div>
           <div className="mt-2 text-[11px] text-zinc-500">
             PG: {health?.postgres.ok ? "ok" : "down"} · Redis: {health?.redis.ok ? "ok" : "down"} ·
-            Media: {health?.media_plane.reachable ? "ok" : "down"}
+            Provider ({health?.media_provider.provider ?? "—"}): {health?.media_provider.ok ? "ok" : "down"}
+            {health?.media_provider.simulated ? " (mock)" : ""}
           </div>
         </Card>
       </div>
@@ -269,27 +270,29 @@ export function DashboardPage() {
 
         <Card>
           <CardHeader
-            title="Media Plane Telemetry"
-            description="Live metrics via Control Plane /v1/health."
+            title="Media Provider Status"
+            description="Live status via Control Plane /v1/health."
           />
           <dl className="divide-y divide-white/[0.06] px-5 text-xs">
             <div className="flex justify-between py-2.5">
-              <dt className="text-zinc-400">SFU Workers Alive</dt>
+              <dt className="text-zinc-400">Provider</dt>
               <dd className="font-mono text-zinc-200">
-                {health?.media_plane.workerPids?.length ?? 0}
+                {health?.media_provider.provider ?? "—"}
+                {health?.media_provider.simulated ? " (simulated)" : ""}
               </dd>
             </div>
             <div className="flex justify-between py-2.5">
-              <dt className="text-zinc-400">Audio Producers / Consumers</dt>
+              <dt className="text-zinc-400">Provider Latency</dt>
               <dd className="font-mono text-zinc-200">
-                {health?.media_plane.audioProducerCount ?? 0} /{" "}
-                {health?.media_plane.audioConsumerCount ?? 0}
+                {health?.media_provider.latency_ms != null
+                  ? `${health.media_provider.latency_ms} ms`
+                  : "—"}
               </dd>
             </div>
             <div className="flex justify-between py-2.5">
-              <dt className="text-zinc-400">Process CPU / RSS</dt>
+              <dt className="text-zinc-400">Active Provider Rooms</dt>
               <dd className="font-mono text-zinc-200">
-                {health?.media_plane.cpuPercent ?? 0}% · {health?.media_plane.memoryRssMb ?? 0} MB
+                {health?.media_provider.active_room_count ?? "—"}
               </dd>
             </div>
             <div className="flex justify-between py-2.5">
@@ -370,7 +373,7 @@ export function DashboardPage() {
         <Card>
           <CardHeader
             title="Recent Session Events"
-            description="Real signaling & media events captured from your browser session."
+            description="Real LiveKit media events captured from your browser session."
             action={
               <Link to="/tools/events" className="text-xs font-medium text-violet-400 hover:text-violet-300">
                 Event Logs →
@@ -379,7 +382,7 @@ export function DashboardPage() {
           />
           {snapshot.events.length === 0 ? (
             <div className="p-5 text-xs text-zinc-500">
-              No signaling events recorded in this session yet. Join a room in the{" "}
+              No live media events recorded in this session yet. Join a room in the{" "}
               <Link to="/tools/voice-playground" className="text-violet-400 hover:underline">
                 Live Voice Playground
               </Link>{" "}

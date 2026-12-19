@@ -1,194 +1,90 @@
-# YourVoice API & Signaling Reference
+# YourVideo Control Plane API Reference
 
-Base URL (local): `http://127.0.0.1:8000`
-Interactive OpenAPI Docs: `http://127.0.0.1:8000/docs`
-Signaling WebSocket URL (local): `ws://127.0.0.1:3001/ws`
+Base URL: `http://127.0.0.1:8000` (interactive OpenAPI at `/docs`).
 
----
-
-## 1. Authentication
-
-Control Plane endpoints accept either:
-- **Developer User JWT:** `Authorization: Bearer <jwt>` (obtained from `/v1/auth/register` or `/v1/auth/login`)
-- **Project API Key:** `X-API-Key: yv_live_<secret>` (scoped and strictly isolated to that single project)
-
-Internal Media Plane endpoints (`/internal/v1/*` and Media Plane `/metrics`) require `X-Internal-Secret: <INTERNAL_API_SECRET>`.
+Authentication:
+- **Developer User JWT:** `Authorization: Bearer <jwt>`
+- **Project API Key (server-side):** `X-API-Key: yvid_live_...`
+- **Internal Service Secret:** `X-Internal-Secret: <INTERNAL_API_SECRET>`
 
 ---
 
-## 2. Auth Endpoints
+## Auth (`/v1/auth`)
+- `POST /v1/auth/register` — Register developer account (`201`).
+- `POST /v1/auth/login` — Authenticate and receive JWT (`200`).
+- `GET /v1/auth/me` — Current developer profile (`200`).
 
-| Method | Path | Description |
-| --- | --- | --- |
-| `POST` | `/v1/auth/register` | Register a developer account (`email`, `name`, `password`) and return JWT |
-| `POST` | `/v1/auth/login` | Authenticate developer account and return JWT |
-| `GET` | `/v1/auth/me` | Return current authenticated developer profile |
+## Projects & API Keys (`/v1/projects`)
+- `POST /v1/projects` — Create isolated project (`yvid_app_*`, `201`).
+- `GET /v1/projects` — List owned projects (or API key's project).
+- `GET /v1/projects/{project_id}` — Retrieve project details.
+- `POST /v1/projects/{project_id}/credentials/rotate` — Rotate `app_secret` (`yvid_sec_*`, JWT required).
+- `POST /v1/projects/{project_id}/api-keys` — Create hashed API key (`yvid_live_*`, JWT required, `201`).
+- `GET /v1/projects/{project_id}/api-keys` — List API key metadata (never returns plaintext).
+- `DELETE /v1/projects/{project_id}/api-keys/{key_id}` — Revoke API key.
+- `GET /v1/projects/{project_id}/rooms` — List project rooms.
+- `GET /v1/projects/{project_id}/sessions` — List project room sessions.
+- `GET /v1/projects/{project_id}/usage` — Aggregate project usage.
 
----
-
-## 3. Project & Credential Endpoints
-
-| Method | Path | Auth | Description |
-| --- | --- | --- | --- |
-| `POST` | `/v1/projects` | User JWT | Create an isolated project (`name`) |
-| `GET` | `/v1/projects` | User JWT / API Key | List authorized projects |
-| `GET` | `/v1/projects/{project_id}` | User JWT / API Key | Get project details |
-| `POST` | `/v1/projects/{project_id}/credentials/rotate` | User JWT | Rotate project `app_secret` |
-| `POST` | `/v1/projects/{project_id}/api-keys` | User JWT | Create scoped API key (plaintext shown once) |
-| `GET` | `/v1/projects/{project_id}/api-keys` | User JWT / API Key | List API keys (prefixes & status only) |
-| `DELETE` | `/v1/projects/{project_id}/api-keys/{key_id}` | User JWT | Revoke an API key immediately |
-| `GET` | `/v1/projects/{project_id}/usage` | User JWT / API Key | Aggregate duration & audio byte usage |
-| `GET` | `/v1/projects/{project_id}/rooms` | User JWT / API Key | List rooms belonging to project |
-| `GET` | `/v1/projects/{project_id}/sessions` | User JWT / API Key | List room sessions for project |
-
----
-
-## 4. Room Management Endpoints
-
-### `POST /v1/rooms`
-Creates an audio-only room.
-
-Request:
-```json
-{
-  "project_id": "optional-uuid-if-using-api-key",
-  "external_name": "standup-daily",
-  "max_participants": 16,
-  "audio_only": true,
-  "ttl_seconds": 7200,
-  "default_permissions": {
-    "join": true,
-    "publish_audio": true,
-    "subscribe_audio": true,
-    "mute_self": true,
-    "disconnect_participant": false
+## Rooms, Participants & Tokens (`/v1/rooms`)
+- `POST /v1/rooms` (`201`):
+  ```json
+  {
+    "external_name": "standup-1",
+    "max_participants": 16,
+    "media_config": { "audio": true, "video": true, "screen_share": true },
+    "ttl_seconds": 7200,
+    "default_permissions": {
+      "can_join": true,
+      "can_publish": true,
+      "can_publish_audio": true,
+      "can_publish_video": true,
+      "can_share_screen": false,
+      "can_subscribe": true,
+      "can_mute_self": true,
+      "can_disconnect_participants": false,
+      "can_manage_room": false
+    }
   }
-}
-```
+  ```
+- `GET /v1/rooms` — List rooms (`?project_id=`).
+- `GET /v1/rooms/{room_id}` — Retrieve room.
+- `PATCH /v1/rooms/{room_id}` — Update `external_name`, `max_participants`, `media_config`, `ttl_seconds`, `default_permissions`.
+- `POST /v1/rooms/{room_id}/close` — Close room, revoke tokens, finalize sessions, delete LiveKit room.
+- `POST /v1/rooms/{room_id}/join` & `POST /v1/rooms/{room_id}/tokens` — Mint short-lived LiveKit token (default `900s`, max `3600s`):
+  - Rejects obvious email/phone PII inside `display_name` (`422`).
+  - Uses opaque `p_<uuid_hex>` identity inside LiveKit.
+  - Returns `{ room_id, project_id, participant_uuid, external_user_id, display_name, token, token_id, expires_at, provider_url, provider, simulated, media_config, permissions }`.
+  - Adds `Cache-Control: no-store`.
+- `POST /v1/rooms/{room_id}/tokens/{token_id}/revoke?disconnect=true` — Revoke token and disconnect participant from LiveKit.
+- `POST /v1/rooms/{room_id}/leave` — Mark participant left, revoke tokens, disconnect from LiveKit.
+- `GET /v1/rooms/{room_id}/participants?status=` — List room participants.
+- `PATCH /v1/rooms/{room_id}/participants/{participant_ref}/permissions` — Update participant permissions in DB and on LiveKit.
+- `POST /v1/rooms/{room_id}/participants/{participant_ref}/kick` — Revoke access, finalize session, disconnect from LiveKit, emit `participant.kicked`.
+- `POST /v1/rooms/{room_id}/bans` (`201`), `GET /v1/rooms/{room_id}/bans`, `DELETE /v1/rooms/{room_id}/bans/{ban_id}`.
 
-### `GET /v1/rooms`
-Lists rooms visible to the authenticated project/user.
+## Webhooks
+- **Inbound Provider:** `POST /v1/webhooks/livekit` — Verifies official LiveKit JWT + raw body SHA-256 hash (`Authorization` header), deduplicates via `provider_webhook_events`, translates into canonical events:
+  `room.started`, `room.closed`, `participant.joined`, `participant.left`, `participant.kicked`, `track.published`, `track.unpublished`, `usage.recorded`, `agent.started`, `agent.stopped`.
+- **Outbound Project Endpoints (`/v1/projects/{project_id}/webhooks`):**
+  `POST`, `GET`, `PATCH /{webhook_id}`, `DELETE /{webhook_id}`, `GET /deliveries`, `POST /deliveries/{delivery_id}/redeliver`.
+  Signed with `X-YourVideo-Signature: t=<unix>,v1=<hmac_sha256>`, `X-YourVideo-Event`, `X-YourVideo-Delivery-Id`.
 
-### `GET /v1/rooms/{room_id}`
-Retrieves room details, status (`active`, `closed`, `expired`), timestamps, and active participant count.
+## Billing & Usage Exports
+- `GET /v1/billing/plans`
+- `GET /v1/projects/{project_id}/billing`
+- `POST /v1/projects/{project_id}/billing/plan`
+- `POST /v1/projects/{project_id}/billing/credits`
+- `GET /v1/projects/{project_id}/usage/export?format=json|csv`
 
-### `POST /v1/rooms/{room_id}/join`
-Creates/registers a participant and mints a short-lived signed access token.
+## AI Agents (`/v1/agents`, optional isolated runtime)
+- `GET /v1/agents/providers`
+- `POST /v1/agents/start`, `POST /v1/agents/stop`, `GET /v1/agents`, `GET /v1/agents/{agent_id}/status`, `PATCH /v1/agents/{agent_id}`, `POST /v1/agents/{agent_id}/interrupt`, `GET /v1/agents/{agent_id}/transcripts`, `POST /v1/agents/{agent_id}/turn`.
 
-Request:
-```json
-{
-  "participant_id": "user_42",
-  "display_name": "Alice",
-  "participant_type": "human",
-  "token_ttl_seconds": 3600
-}
-```
-
-Response:
-```json
-{
-  "room_id": "...",
-  "project_id": "...",
-  "participant_uuid": "...",
-  "external_user_id": "user_42",
-  "display_name": "Alice",
-  "token": "<signed_hs256_jwt>",
-  "expires_at": "2026-12-06T19:30:00Z",
-  "signaling_url": "ws://127.0.0.1:3001/ws",
-  "ice_servers": [{ "urls": ["stun:127.0.0.1:3478"] }],
-  "permissions": {
-    "join": true,
-    "publish_audio": true,
-    "subscribe_audio": true,
-    "mute_self": true,
-    "disconnect_participant": false
-  }
-}
-```
-
-### `POST /v1/rooms/{room_id}/leave`
-Marks a participant (`participant_id` or `external_user_id`) as left.
-
-### `POST /v1/rooms/{room_id}/close`
-Closes the room, revokes all active room access tokens in PostgreSQL + Redis, stops active AI agents, and notifies the Media Plane via Redis pub/sub (`yv:room_events`) to tear down connected WebRTC peers.
-
-### `PATCH /v1/rooms/{room_id}`
-Updates `max_participants`, `external_name`, `ttl_seconds`, or `default_permissions` on an active room.
-
-### `GET /v1/rooms/{room_id}/participants`
-Lists room participants and active media session states.
-
-### `POST /v1/rooms/{room_id}/participants/{participant_id}/kick`
-Disconnects a participant from the Media Plane, revokes tokens, finalizes usage records, and emits `participant.left`.
-
-### `POST / GET / DELETE /v1/rooms/{room_id}/bans`
-Manages expiring per-room participant ban rules enforced on join.
-
----
-
-## 5. Webhooks, Conversational AI & Billing Endpoints
-
-### Webhooks (`/v1/projects/{project_id}/webhooks`)
-- `POST / GET /v1/projects/{project_id}/webhooks`, `DELETE /v1/projects/{project_id}/webhooks/{webhook_id}`
-- `GET /v1/projects/{project_id}/webhooks/deliveries`, `POST .../deliveries/{delivery_id}/redeliver`
-- Events: `room.started`, `room.closed`, `participant.joined`, `participant.left`, `usage.recorded`, `agent.started`, `agent.stopped` (signed with `X-YourVoice-Signature: t=<ts>,v1=<hmac>`).
-
-### Conversational AI Agents (`/v1/agents`)
-- `POST /v1/agents/start` — Launches an AI participant (`room_id`, multilingual `config`, `tools`, `idle_timeout_seconds`)
-- `POST /v1/agents/stop` — Stops agent session and detaches Media Plane `PlainTransport`
-- `GET /v1/agents`, `PATCH /v1/agents/{agent_id}`, `GET /v1/agents/{agent_id}/transcripts`, `POST /v1/agents/{agent_id}/turn`
-
-### Billing, Quotas & Invoice Exports (`/v1/billing`)
-- `GET /v1/billing/plans` — Lists `free`, `pro`, and `enterprise` tier limits and per-minute rates
-- `GET /v1/projects/{project_id}/billing` — Subscription limits, credit balance, period usage, and credit ledger
-- `POST /v1/projects/{project_id}/billing/plan`, `POST /v1/projects/{project_id}/billing/credits`
-- `GET /v1/projects/{project_id}/usage/export?format=json|csv` — Invoice-ready audio & AI billing breakdown
-
----
-
-## 6. Observability Endpoints
-
-| Method | Path | Auth | Description |
-| --- | --- | --- | --- |
-| `GET` | `/health` | Public | Basic liveness check |
-| `GET` | `/ready` | Public | Readiness check verifying PostgreSQL and Redis connectivity (HTTP 503 when degraded) |
-| `GET` | `/v1/health` | User JWT / API Key | Detailed PostgreSQL, Redis, and live mediasoup SFU metrics |
-| `GET` | `/metrics` | `X-Internal-Secret` | Prometheus text exposition metrics |
-
----
-
-## 7. WebSocket Signaling Protocol (`protocolVersion: "1.0"`)
-
-All messages follow the envelope:
-```json
-{
-  "protocolVersion": "1.0",
-  "type": "<event_type>",
-  "requestId": "optional-correlation-id",
-  "payload": {}
-}
-```
-
-### Client → Server Events
-- `room.join`: `{ roomId, token }`
-- `room.leave`: `{ reason? }`
-- `transport.create`: `{ direction: "send" | "recv" }`
-- `transport.connect`: `{ transportId, dtlsParameters }`
-- `transport.restartIce`: `{ transportId }`
-- `producer.create`: `{ transportId, kind: "audio", rtpParameters, appData? }`
-- `consumer.create`: `{ transportId, producerId, rtpCapabilities }`
-- `consumer.resume`: `{ consumerId }`
-- `token.refresh`: `{ token }`
-- `participant.muted`: `{ producerId? }`
-- `participant.unmuted`: `{ producerId? }`
-- `participant.disconnect`: `{ targetParticipantId, reason? }` (requires `disconnectParticipant` permission)
-- `ping`: `{}`
-
-### Server → Client Events
-- `room.joined`, `participant.joined`, `participant.left`
-- `transport.created`, `transport.connected`, `transport.iceRestarted`
-- `producer.created`, `consumer.created`, `consumer.resumed`, `token.refreshed`
-- `activeSpeaker`, `volumeIndicator`
-- `participant.muted`, `participant.unmuted`, `participant.disconnected`
-- `room.closed`, `room.left`, `pong`, `error` (`{ code, message, details? }`)
+## Observability & Internal
+- `GET /health` — Liveness (`yourvideo-control-plane`).
+- `GET /ready` — Readiness (PostgreSQL + Redis + Media Provider status; `503` if degraded).
+- `GET /v1/health` — Authenticated health + DB counts + Media Provider status.
+- `GET /metrics` — Prometheus text metrics (`yourvideo_*`, requires `X-Internal-Secret`).
+- `POST /internal/v1/reconcile` — Trigger LiveKit-aware reconciliation (requires `X-Internal-Secret`).
+- `POST /internal/v1/agents/{agent_id}/telemetry` — AI runtime telemetry ingestion (requires `X-Internal-Secret`).

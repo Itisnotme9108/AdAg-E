@@ -170,10 +170,11 @@ export function ParticipantsPage() {
                     </td>
                     <td className="px-5 py-3 font-mono text-[10px] text-zinc-400">
                       {[
-                        p.permissions.publish_audio && "pub",
-                        p.permissions.subscribe_audio && "sub",
-                        p.permissions.mute_self && "mute",
-                        p.permissions.disconnect_participant && "mod"
+                        p.permissions.can_publish_audio && "mic",
+                        p.permissions.can_publish_video && "cam",
+                        p.permissions.can_share_screen && "screen",
+                        p.permissions.can_subscribe && "sub",
+                        p.permissions.can_disconnect_participants && "mod"
                       ]
                         .filter(Boolean)
                         .join(", ")}

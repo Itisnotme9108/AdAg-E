@@ -60,7 +60,7 @@ const NAV_SECTIONS: NavSection[] = [
     title: "Developer Tools",
     items: [
       { label: "API Playground", to: "/tools/api-playground", icon: <Terminal className="h-4 w-4" /> },
-      { label: "Live Voice Playground", to: "/tools/voice-playground", icon: <Mic className="h-4 w-4" /> },
+      { label: "Live Media Playground", to: "/tools/voice-playground", icon: <Mic className="h-4 w-4" /> },
       { label: "Connection Diagnostics", to: "/tools/diagnostics", icon: <Activity className="h-4 w-4" /> },
       { label: "Event Logs", to: "/tools/events", icon: <ScrollText className="h-4 w-4" /> }
     ]
@@ -92,7 +92,7 @@ function getBreadcrumbs(pathname: string): Array<{ label: string; to?: string }>
     webhooks: "Webhooks",
     tools: "Developer Tools",
     "api-playground": "API Playground",
-    "voice-playground": "Live Voice Playground",
+    "voice-playground": "Live Media Playground",
     diagnostics: "Connection Diagnostics",
     events: "Event Logs",
     account: "Account",
@@ -120,16 +120,10 @@ export function ConsoleLayout() {
     retry: false
   });
 
-  const mediaHealthQuery = useQuery({
-    queryKey: ["media-health"],
-    queryFn: () => healthApi.mediaHealth(),
-    refetchInterval: 15_000,
-    retry: false
-  });
-
   const breadcrumbs = getBreadcrumbs(location.pathname);
   const apiHealthy = readyQuery.data?.status === "ready";
-  const mediaHealthy = mediaHealthQuery.data?.status === "ok";
+  const providerStatus = readyQuery.data?.media_provider;
+  const mediaHealthy = Boolean(providerStatus?.ok);
 
   const handleSignOut = () => {
     logout();
@@ -144,9 +138,9 @@ export function ConsoleLayout() {
             <Radio className="h-4 w-4" />
           </div>
           <div>
-            <div className="text-sm font-semibold tracking-tight text-white">YourVoice</div>
+            <div className="text-sm font-semibold tracking-tight text-white">YourVideo</div>
             <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">
-              Voice Infrastructure
+              A/V Infrastructure
             </div>
           </div>
         </Link>
@@ -268,9 +262,11 @@ export function ConsoleLayout() {
               <StatusDot tone={apiHealthy ? "success" : "danger"} />
               Control {apiHealthy ? "Ready" : "Unavailable"}
             </Badge>
-            <Badge tone={mediaHealthy ? "success" : "danger"}>
-              <StatusDot tone={mediaHealthy ? "success" : "danger"} />
-              Media SFU {mediaHealthy ? "Online" : "Offline"}
+            <Badge tone={mediaHealthy ? (providerStatus?.simulated ? "warning" : "success") : "danger"}>
+              <StatusDot tone={mediaHealthy ? (providerStatus?.simulated ? "warning" : "success") : "danger"} />
+              {providerStatus
+                ? `${providerStatus.provider}${providerStatus.simulated ? " (mock)" : ""} ${mediaHealthy ? "Online" : "Offline"}`
+                : "Media Provider Unknown"}
             </Badge>
           </div>
         </header>

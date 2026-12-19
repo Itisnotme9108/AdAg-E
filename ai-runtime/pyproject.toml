@@ -1,7 +1,7 @@
 [project]
-name = "yourvoice-ai-runtime"
+name = "yourvideo-ai-runtime"
 version = "0.1.0"
-description = "YourVoice Multilingual Conversational AI Voice Agent Runtime"
+description = "YourVideo Multilingual Conversational AI Agent Runtime (isolated from core A/V transport)"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
@@ -21,3 +21,4 @@ dev = [
 pythonpath = ["."]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

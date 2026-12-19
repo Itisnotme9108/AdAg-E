@@ -1,135 +1,72 @@
-# YourVoice Architecture
+# YourVideo Architecture
 
-## 1. Architectural Principles
-
-YourVoice is an **audio-only, real-time voice communication infrastructure** modeled on the clean control/media separation of modern CPaaS platforms (inspired by Agora).
-
-The core architectural boundary separates the platform into two independent planes:
-
-1. **Control Plane (Python / FastAPI / PostgreSQL / Redis)** — Owns identity, developer projects, API keys, room lifecycle, access token issuance & revocation, server-authoritative participant permissions, usage metering, audit logging, and future AI/telephony orchestration contracts. **Never carries continuous RTP/WebRTC media streams.**
-2. **Media Plane (Node.js / TypeScript / mediasoup / WebSocket)** — Owns WebRTC signaling, ICE/DTLS-SRTP transport negotiation, Opus audio routing via mediasoup SFU workers/routers, participant media state, and media telemetry. **Never stores persistent billing or developer credentials.**
+## 1. Control Plane / Media Provider Separation
 
 ```
-DEVELOPER BACKEND ──(X-API-Key / JWT)──▶ YOURVOICE CONTROL PLANE (FastAPI)
-                                            ├── PostgreSQL (10 core tables)
-                                            └── Redis (ephemeral state, rate limits, revocations)
-                                                  ▲
-                                                  │ Internal Auth (X-Internal-Secret)
-                                                  │ Token Verify + Lifecycle/Usage Events
-                                                  ▼
-BROWSER / CLIENT ───(Signed Room Token)──▶ YOURVOICE SIGNALING SERVER (WS v1)
-   (@yourvoice/client-sdk)                        │
-                                                  ▼
-                                           MEDIASOUP SFU MEDIA SERVER
-                                            ├── Worker Pool (C++ subprocesses)
-                                            ├── Audio-Only Router (Opus 48kHz)
-                                            ├── WebRtcTransport (ICE + DTLS-SRTP)
-                                            └── Audio Producer ──▶ Audio Consumers
-                                                  ▲
-                                                  │ STUN / TURN (coturn UDP/TCP)
-                                                  ▼
-                                           WEBRTC AUDIO CLIENTS
+Developer Backend ──(X-API-Key / Bearer JWT)──▶ YourVideo Control Plane (FastAPI)
+                                                  ├── MediaProvider ABC (app/adapters/media_provider.py)
+                                                  │     ├── LiveKitMediaProvider (official livekit-api 2.x)
+                                                  │     └── MockMediaProvider (dev/test only, simulated=true)
+                                                  ├── PostgreSQL ("yourvideo", Alembic 0001..0006)
+                                                  ├── Redis ("yvid:*" prefix — rate limits, revocations)
+                                                  ├── Inbound Webhook Receiver (POST /v1/webhooks/livekit)
+                                                  ├── Outbound Webhook Outbox (HMAC-SHA256, X-YourVideo-*)
+                                                  └── Reconciliation Engine (non-destructive drift detection)
+                                                            ▲
+                                                            │ Signed LiveKit Cloud Webhooks
+                                                            ▼
+Browser / App ──(@yourvideo/client-sdk)──WSS/WebRTC──▶ LiveKit Cloud (SFU, ICE/STUN/TURN, DTLS-SRTP)
 ```
 
----
+### Core Invariants
+1. **No media through backend:** Continuous audio/video/screen-share streams flow strictly between clients and LiveKit Cloud.
+2. **Backend-only provider secrets:** `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` exist exclusively on the Control Plane backend.
+3. **Provider abstraction:** Application modules depend on `MediaProvider` (`create_or_ensure_room`, `get_room`, `close_room`, `list_participants`, `remove_participant`, `update_participant_permissions`, `create_participant_token`, `verify_webhook`, `health_check`), never directly on LiveKit SDK internals.
+4. **Canonical UUID vs provider room name:** `rooms.id` (UUID) is canonical. `rooms.provider_room_name` (`yv_<proj8>_<roomhex>`) isolates tenant rooms inside LiveKit Cloud.
+5. **Opaque participant identities:** LiveKit `identity` is strictly `p_<participant_uuid_hex>`. Raw account identifiers, emails, and phone numbers are never transmitted to LiveKit identity, metadata, attributes, or access tokens.
+6. **Honest simulation mode:** `MockMediaProvider` explicitly sets `simulated=true` and returns `mock://localhost`. It is forbidden in `staging` and `production`.
 
-## 2. Repository Inspection & Dependency Compatibility Analysis
+## 2. Database Schema (PostgreSQL + Alembic `0001`–`0006`)
 
-### Environment Findings (Windows Host + WSL2)
-- **Workspace State:** Greenfield repository (`d:\Audio Agent\Audio API`).
-- **Python Runtime:** Python `3.15.2` (64-bit Windows).
-  - *Compatibility finding:* `passlib` is unmaintained and incompatible with modern `bcrypt` / Python 3.15 wheels. We use `bcrypt` directly for user passwords and `HMAC-SHA256` with server-side pepper for API keys and token hashes.
-  - *Verified cp315 binary wheels:* `fastapi`, `uvicorn`, `sqlalchemy`, `alembic`, `psycopg[binary]`, `redis`, `pyjwt`, `pydantic`, `bcrypt`, `cryptography`, `pytest`, `httpx`, `websockets`, `playwright`.
-- **Node.js Runtime:** Node `v24.15.0`, npm `11.12.1`.
-  - *Compatibility finding:* `mediasoup@3.34.0` requires `node >= 22` and ships a prebuilt `mediasoup-worker-3.34.0-win32-x64.tgz` binary on GitHub releases, avoiding the need for local MSVC/meson compilation on Windows.
-- **Container & Infrastructure Findings:**
-  - Docker Desktop is not installed on the local Windows host, while WSL2 (Ubuntu) is present.
-  - `coturn` is POSIX-only (no native Windows binary); it runs inside Docker Compose or WSL2 for NAT traversal / TURN relay, while localhost WebRTC testing works directly via host ICE candidates (`127.0.0.1`).
-  - For full zero-Docker Windows local verification, real **PostgreSQL 16** and **Redis 8** portable binaries are bootstrapped locally under `.local-infra/` via `infra/scripts/setup-windows-infra.ps1`, alongside full Docker Compose definitions in `docker-compose.yml`.
+Revision `0006_yourvideo_livekit` is additive and non-destructive over `0001`–`0005`:
+- `users`, `projects`, `project_api_keys` (multi-tenant isolation, `yvid_app_`, `yvid_sec_`, `yvid_live_`)
+- `rooms` (+ `provider_name`, `provider_room_name`, `media_config` JSON; `audio_only` defaults `false`)
+- `participants` (+ `provider_participant_id`, `provider_sid`, `published_media_types` JSON)
+- `room_sessions` (partial unique index ensuring one active session per room)
+- `access_tokens` (+ `provider_name`, `provider_identity`; stores token hash/JTI, never raw token)
+- `media_sessions` (+ `provider_name`, `provider_room_name`, `provider_participant_sid`, `published_media_types`, `reconcile_status`)
+- `usage_records` (+ `provider_name`, `provider_room_name`, `provider_participant_id`, `published_media_types`; unique `media_session_id` prevents double billing; byte fields remain `0` when provider doesn't report bytes)
+- `provider_webhook_events` (new idempotency ledger keyed on `(provider_name, provider_event_id)`)
+- `audit_logs`, `room_bans`, `webhook_endpoints`, `webhook_deliveries`
+- `agent_sessions`, `agent_transcripts` (optional isolated AI runtime)
+- `billing_plans`, `project_subscriptions`, `credit_ledger_entries`
 
----
+## 3. Unified Permission Model → LiveKit Mapping
 
-## 3. Control Plane Design
+| YourVideo Flag | LiveKit Grant / Enforcement |
+| --- | --- |
+| `can_join` | `VideoGrants.room_join` (required to mint token) |
+| `can_publish` | `VideoGrants.can_publish` (forced `false` when no sources allowed) |
+| `can_publish_audio` | `can_publish_sources` includes `"microphone"` (clamped by `media_config.audio`) |
+| `can_publish_video` | `can_publish_sources` includes `"camera"` (clamped by `media_config.video`) |
+| `can_share_screen` | `can_publish_sources` includes `"screen_share"`, `"screen_share_audio"` (clamped by `media_config.screen_share`) |
+| `can_subscribe` | `VideoGrants.can_subscribe` |
+| `can_mute_self` | Application/UI-level policy |
+| `can_disconnect_participants` | Backend API authorization (`room_admin` is never granted to client JWTs) |
+| `can_manage_room` | Backend API authorization (`room_admin` is never granted to client JWTs) |
 
-### Responsibilities
-- Developer account registration & JWT authentication (`/v1/auth/*`)
-- Project isolation & credential management (`/v1/projects/*`)
-- Scoped API key generation (`yv_live_<prefix>_<secret>`), HMAC-SHA256 hashing, and revocation
-- Room lifecycle (`POST /v1/rooms`, `GET /v1/rooms`, `GET /v1/rooms/{id}`, `join`, `leave`, `close`)
-- Signed, expiring Room Access Token generation (`HS256` JWT with `jti` persisted as a hash in `access_tokens`)
-- Server-authoritative permission model (`join`, `publish_audio`, `subscribe_audio`, `mute_self`, `disconnect_participant`)
-- Usage metering (`usage_records`), media session telemetry (`media_sessions`), and structured `audit_logs`
-- Internal verification & event ingestion endpoints (`/internal/v1/*`) protected by `X-Internal-Secret`
-- Authenticated observability endpoint (`GET /v1/health`)
+`can_update_own_metadata` and `can_publish_data` are set `false` by default in client tokens.
 
-### Database Schema (PostgreSQL + Alembic, UUID PKs)
-1. `users` — Developer accounts
-2. `projects` — Isolated tenant applications with rotatable project signing secrets
-3. `project_api_keys` — Prefix + hashed secrets, status (`active`/`revoked`), `last_used_at`
-4. `rooms` — Room configuration (`max_participants`, `audio_only=true`, `expires_at`, `default_permissions`, `status`)
-5. `participants` — Participant identity, role, server-enforced permissions, join/leave timestamps
-6. `room_sessions` — Active session instances per room with start/end timestamps & peak concurrency
-7. `access_tokens` — Token metadata (`token_hash`, `jti`, expiration, revocation timestamp)
-8. `usage_records` — Participant-level audio duration & byte counters for metering/billing
-9. `media_sessions` — WebRTC transport/ICE/DTLS/producer/consumer stats and disconnect reasons
-10. `audit_logs` — Immutable security & lifecycle audit trail
-11. `room_bans` — Temporary or permanent participant bans per room
-12. `webhook_endpoints` — Per-project HTTPS webhook URLs, subscribed event types, and signing secrets
-13. `webhook_deliveries` — Durable transactional webhook outbox with exponential-backoff retries
-14. `agent_sessions` — Conversational AI agent lifecycle, configuration, latency, and usage counters
-15. `agent_transcripts` — Language-tagged human and AI agent conversation transcripts
-16. `billing_plans` — Tiered quotas (`free`, `pro`, `enterprise`) and per-minute pricing
-17. `project_subscriptions` — Active plan assignment and prepaid credit balance per project
-18. `credit_ledger_entries` — Append-only idempotent grant, top-up, and usage debit ledger
+## 4. Access Revocation Flow
 
----
+Because revoking a DB row alone cannot disconnect an active WebRTC peer in LiveKit Cloud:
+1. Mark `access_tokens.revoked_at` and cache `yvid:revoked_jti:<jti>` in Redis.
+2. Mark participant `left` and finalize open `MediaSession` + idempotent `UsageRecord`.
+3. Call `MediaProvider.remove_participant(room_name, opaque_identity)` to disconnect the active peer immediately.
+4. Record structured audit log and enqueue canonical outbound webhook events.
+5. If provider API fails transiently, log warning for non-destructive background reconciliation.
 
-## 4. Media Plane & Signaling Design
-
-### Audio-Only SFU Configuration
-- **Codec:** Exclusively `audio/opus` (`clockRate: 48000`, `channels: 2`, `useinbandfec: true`, `usedtx: true`). Video/screen-sharing codecs are intentionally omitted.
-- **Transport:** `WebRtcTransport` with `enableUdp: true`, `enableTcp: true` (configurable fallback), `preferUdp: true`, DTLS-SRTP media encryption.
-- **ICE Protection:** ICE/TURN credentials are minted dynamically by the Control Plane per join response using time-limited coturn HMAC-SHA1 REST credentials; internal media worker ports/secrets are never sent to clients.
-
-### Versioned WebSocket Signaling Protocol (`protocolVersion: "1.0"`)
-Every message is validated against strict Zod schemas (`type`, `protocolVersion`, `requestId`, `payload`):
-- Client → Server: `room.join`, `room.leave`, `transport.create`, `transport.connect`, `producer.create`, `consumer.create`, `consumer.resume`, `participant.muted`, `participant.unmuted`, `participant.disconnect` (admin permission required), `ping`
-- Server → Client: `room.joined`, `participant.joined`, `participant.left`, `producer.created`, `consumer.created`, `participant.muted`, `participant.unmuted`, `room.closed`, `pong`, `error`
-
-### Resource Cleanup & Fault Tolerance
-- Heartbeat timeout or WebSocket disconnect triggers deterministic cleanup: close consumers → close producers → close WebRtcTransports → remove peer → emit `participant.left` → send usage/media session telemetry to Control Plane → close empty Router if room closed/expired.
-
----
-
-## 5. AI-Ready Media Architecture (Extension Boundary)
-
-AI agents are treated as first-class virtual participants **outside** the mediasoup process:
-
-```
-[Browser Participants] ◀──WebRTC/DTLS-SRTP──▶ [mediasoup Router]
-                                                      ▲
-                                        PlainTransport (RTP / Opus)
-                                                      ▼
-                                          [AI Media Bridge Service]
-                                            ├── Incoming Audio Tap ──▶ STT
-                                            ├── Transcript ──────────▶ LLM
-                                            └── TTS Audio Frames ───▶ RTP Producer
-```
-
-- **AI Runtime (`ai-runtime/`):** Standalone FastAPI + `asyncio` service managing RTP audio endpoints attached to `AIMediaBridge`, running VAD → streaming STT → streaming LLM (with allowlisted tool calling) → streaming TTS, supporting mid-conversation language switches and low-latency barge-in cancellation.
-- **Media Plane (`src/media/aiBridge.ts` & `src/signaling/redisCoord.ts`):** Attaches mediasoup `PlainTransport` egress/ingest bridges via `/internal/rooms/:id/ai-bridge/attach|detach`, tracks multi-node worker load and room ownership in Redis, supports `PipeTransport` across workers, and exports `/metrics/prometheus` + `/internal/drain`.
-
----
-
-## 6. Future Telephony & SIP Compatibility (Extension Boundary)
-
-- **Control Plane (`app/adapters/telephony.py`):** Defines `TelephonyAdapter` (abstract interface for `originate_call`, `terminate_call`, `attach_to_room`, `get_call_status`) and `MockTelephonyAdapter` for local development.
-- **Integration Model:** An authorized Asterisk / SIP trunk gateway terminates PSTN/SIP signaling externally and bridges G.711/Opus RTP into a mediasoup `PlainTransport`, allowing both browser users and AI participants to converse with authorized telephony endpoints without SIM-box or unauthorized caller ID workarounds.
-
----
-
-## 7. Staging & Production Ingress Topology
-
-- **Local Development:** `docker-compose.yml` runs `postgres`, `redis`, `coturn`, `control-plane`, `media-plane`, and `playground`.
-- **Staging TLS Overlay:** `docker-compose.staging.yml` + `infra/caddy/Caddyfile` terminate HTTPS and `wss://` TLS on port `443`, route `/ws*` to Media Plane (`3001`), route `/v1/*`, `/health`, `/ready`, `/docs*` to Control Plane (`8000`), and explicitly block `/internal/*` with HTTP `403`.
-- **Public Media & NAT Traversal:** `MEDIASOUP_ANNOUNCED_IP` and `TURN_EXTERNAL_IP` advertise the host's public IPv4 while exposing UDP/TCP `40000-40100` (`mediasoup`), `3478`/`5349` (`coturn`), and `49152-49252/udp` (TURN relay).
+## 5. Retired Components
+- `media-plane/` (`mediasoup` SFU + custom WebSocket v1 signaling) — replaced by LiveKit Cloud.
+- `infra/coturn/turnserver.conf` — replaced by LiveKit Cloud managed STUN/TURN.
+- `ai-runtime/app/{opus_rtp.py,rtp_audio.py}` — legacy `PlainTransport` RTP helpers, retained solely inside `ai-runtime` for existing unit tests pending a LiveKit Python RTC agent adapter.

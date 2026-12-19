@@ -28,7 +28,7 @@ def test_user_registration_login_and_project_lifecycle(client: TestClient) -> No
     assert proj_resp.status_code == 201, proj_resp.text
     project = proj_resp.json()
     project_id = project["id"]
-    assert project["app_id"].startswith("yv_app_")
+    assert project["app_id"].startswith("yvid_app_")
 
     # Rotate credentials
     rot_resp = client.post(
@@ -36,7 +36,7 @@ def test_user_registration_login_and_project_lifecycle(client: TestClient) -> No
         headers=headers,
     )
     assert rot_resp.status_code == 200
-    assert rot_resp.json()["app_secret"].startswith("yv_sec_")
+    assert rot_resp.json()["app_secret"].startswith("yvid_sec_")
 
     # Create API key
     key_resp = client.post(
@@ -48,7 +48,7 @@ def test_user_registration_login_and_project_lifecycle(client: TestClient) -> No
     key_data = key_resp.json()
     raw_api_key = key_data["api_key"]
     key_id = key_data["id"]
-    assert raw_api_key.startswith("yv_live_")
+    assert raw_api_key.startswith("yvid_live_")
 
     # Authenticate using API key
     list_via_key = client.get("/v1/projects", headers={"X-API-Key": raw_api_key})

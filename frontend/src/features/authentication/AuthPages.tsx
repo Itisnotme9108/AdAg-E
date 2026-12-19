@@ -45,7 +45,7 @@ function AuthShell({
               <Radio className="h-4 w-4" />
             </div>
             <div>
-              <div className="text-sm font-semibold text-white">YourVoice</div>
+              <div className="text-sm font-semibold text-white">YourVideo</div>
               <div className="text-[11px] text-zinc-500">Developer Console</div>
             </div>
           </div>
@@ -101,7 +101,7 @@ export function LoginPage() {
 
   return (
     <AuthShell
-      title="Sign in to YourVoice"
+      title="Sign in to YourVideo"
       subtitle="Authenticate with your developer account to manage projects, keys, and voice rooms."
       footer={
         <>
@@ -175,7 +175,7 @@ export function RegisterPage() {
   return (
     <AuthShell
       title="Create developer account"
-      subtitle="Register an account on the YourVoice control plane to provision projects and audio rooms."
+      subtitle="Register an account on the YourVideo control plane to provision projects and real-time A/V rooms."
       footer={
         <>
           Already registered?{" "}

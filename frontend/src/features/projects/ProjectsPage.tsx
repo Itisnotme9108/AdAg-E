@@ -140,7 +140,7 @@ export function ProjectsPage() {
       <Modal
         open={createOpen}
         title="Create Project"
-        description="Creates an isolated YourVoice application with a unique App ID and default Free plan."
+        description="Creates an isolated YourVideo application with a unique App ID and default Free plan."
         onClose={() => {
           setCreateOpen(false);
           setFormError(null);

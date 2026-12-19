@@ -7,17 +7,17 @@ New-Item -ItemType Directory -Force -Path $ScratchDir | Out-Null
 
 $DbUrl = $env:DATABASE_URL
 if (-not $DbUrl) {
-    $DbUrl = "postgresql+psycopg://yourvoice:yourvoice_dev_pass@127.0.0.1:5432/yourvoice"
+    $DbUrl = "postgresql+psycopg://yourvideo:yourvideo_dev_pass@127.0.0.1:5432/yourvideo"
 }
 $PsycopgUrl = $DbUrl -replace "^postgresql\+psycopg://", "postgresql://"
 
-Write-Host "==> Verifying PostgreSQL backup and restore round-trip..."
+Write-Host "==> Verifying YourVideo PostgreSQL backup and restore round-trip..."
 
 $PgDump = Get-Command pg_dump -ErrorAction SilentlyContinue
 $PgRestore = Get-Command pg_restore -ErrorAction SilentlyContinue
 
 if ($PgDump -and $PgRestore) {
-    $DumpFile = Join-Path $ScratchDir "yourvoice_backup_verify.dump"
+    $DumpFile = Join-Path $ScratchDir "yourvideo_backup_verify.dump"
     & $PgDump.Source $PsycopgUrl -Fc -f $DumpFile
     if ($LASTEXITCODE -ne 0) { throw "pg_dump failed" }
     $size = (Get-Item $DumpFile).Length
@@ -26,14 +26,13 @@ if ($PgDump -and $PgRestore) {
     Remove-Item $DumpFile -Force -ErrorAction SilentlyContinue
 }
 
-# Logical backup + isolated schema restore round-trip via psycopg
 $PyScript = @'
 import json
 import os
 import tempfile
 import psycopg
 
-dsn = os.environ["YV_PSYCOPG_URL"]
+dsn = os.environ["YVID_PSYCOPG_URL"]
 with psycopg.connect(dsn, autocommit=True) as conn:
     with conn.cursor() as cur:
         cur.execute("SELECT version_num FROM alembic_version")
@@ -52,27 +51,27 @@ with psycopg.connect(dsn, autocommit=True) as conn:
             with open(backup_path, "r", encoding="utf-8") as rf:
                 restored_data = json.load(rf)
 
-            cur.execute("CREATE SCHEMA IF NOT EXISTS yv_restore_verify")
+            cur.execute("CREATE SCHEMA IF NOT EXISTS yvid_restore_verify")
             cur.execute(
-                "CREATE TABLE yv_restore_verify.billing_plans_verify ("
+                "CREATE TABLE yvid_restore_verify.billing_plans_verify ("
                 "slug TEXT PRIMARY KEY, max_concurrent_rooms INTEGER NOT NULL)"
             )
             for row in restored_data["billing_plans"]:
                 cur.execute(
-                    "INSERT INTO yv_restore_verify.billing_plans_verify (slug, max_concurrent_rooms) VALUES (%s, %s)",
+                    "INSERT INTO yvid_restore_verify.billing_plans_verify (slug, max_concurrent_rooms) VALUES (%s, %s)",
                     (row["slug"], row["max_concurrent_rooms"]),
                 )
-            cur.execute("SELECT count(*) FROM yv_restore_verify.billing_plans_verify")
+            cur.execute("SELECT count(*) FROM yvid_restore_verify.billing_plans_verify")
             count = cur.fetchone()[0]
             assert count == len(plans), f"Restored row mismatch: {count} != {len(plans)}"
-            cur.execute("DROP SCHEMA yv_restore_verify CASCADE")
+            cur.execute("DROP SCHEMA yvid_restore_verify CASCADE")
             print(f"BACKUP_RESTORE_OK alembic={rev[0]} plans_restored={count} bytes={os.path.getsize(backup_path)}")
         finally:
             if os.path.exists(backup_path):
                 os.remove(backup_path)
 '@
 
-$env:YV_PSYCOPG_URL = $PsycopgUrl
+$env:YVID_PSYCOPG_URL = $PsycopgUrl
 $PyScript | & $VenvPython -
 if ($LASTEXITCODE -ne 0) {
     throw "PostgreSQL backup/restore verification failed"

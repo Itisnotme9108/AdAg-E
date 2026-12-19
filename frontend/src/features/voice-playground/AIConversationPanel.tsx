@@ -18,7 +18,7 @@ import {
   StatusDot,
   type BadgeTone
 } from "../../components/ui/Primitives";
-import type { VoiceEngineSnapshot } from "../../services/mediasoup/voiceEngine";
+import type { MediaEngineSnapshot } from "../../services/media/mediaEngine";
 import type {
   AgentRuntimeStateEvent,
   AgentSession
@@ -74,7 +74,7 @@ export function AIConversationPanel({
   activeAgent: AgentSession | null;
   liveAiState: AgentRuntimeStateEvent | null;
   messages: ConversationMessage[];
-  snapshot: VoiceEngineSnapshot;
+  snapshot: MediaEngineSnapshot;
   audioLevels: Record<string, number>;
   audioOutputs: MediaDeviceInfo[];
   selectedOutputId: string;
@@ -159,7 +159,7 @@ export function AIConversationPanel({
                   )} · Voice: ${String(
                     liveAiState?.voice ?? activeAgent.config.voice ?? "default"
                   )} (${String(liveAiState?.language ?? activeAgent.config.language ?? "en")})`
-                : "Add an AI participant to start a live human-to-AI voice conversation over YourVoice RTP"}
+                : "Add an AI participant to join the YourVideo room."}
             </p>
           </div>
         </div>
@@ -260,7 +260,7 @@ export function AIConversationPanel({
             </div>
             <p className="mt-1 max-w-md text-[11px] text-zinc-500">
               {activeAgent
-                ? "Speak into your microphone or send a prompt turn below. Spoken utterances route over WebRTC Opus RTP to the AI runtime and synthesized replies stream back via mediasoup."
+                ? "Send a prompt turn below to interact with the AI agent runtime."
                 : "Join a room first, then click Add AI Participant to attach a live AI voice agent."}
             </p>
           </div>

@@ -19,13 +19,16 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models import WebhookDelivery, WebhookEndpoint
 
-logger = logging.getLogger("yourvoice.webhooks")
+logger = logging.getLogger("yourvideo.webhooks")
 
 WEBHOOK_EVENT_TYPES = (
     "room.started",
+    "room.closed",
     "participant.joined",
     "participant.left",
-    "room.closed",
+    "participant.kicked",
+    "track.published",
+    "track.unpublished",
     "usage.recorded",
     "agent.started",
     "agent.stopped",
@@ -87,7 +90,7 @@ def enqueue_webhook_event(
         return []
 
     now = datetime.now(timezone.utc)
-    eid = event_id or uuid.uuid4().hex
+    eid = (event_id or uuid.uuid4().hex)[:64]
     envelope = {
         "id": eid,
         "type": event_type,
@@ -99,6 +102,14 @@ def enqueue_webhook_event(
     created: list[WebhookDelivery] = []
     for ep in endpoints:
         if ep.events and event_type not in ep.events:
+            continue
+        existing = db.scalar(
+            select(WebhookDelivery.id).where(
+                WebhookDelivery.endpoint_id == ep.id,
+                WebhookDelivery.event_id == eid,
+            )
+        )
+        if existing is not None:
             continue
         delivery = WebhookDelivery(
             project_id=project_id,
@@ -134,9 +145,9 @@ def deliver_webhook_row(
             content=raw_body,
             headers={
                 "Content-Type": "application/json",
-                "X-YourVoice-Event": delivery.event_type,
-                "X-YourVoice-Delivery-Id": str(delivery.id),
-                "X-YourVoice-Signature": signature,
+                "X-YourVideo-Event": delivery.event_type,
+                "X-YourVideo-Delivery-Id": str(delivery.id),
+                "X-YourVideo-Signature": signature,
             },
             timeout=timeout_seconds,
         )

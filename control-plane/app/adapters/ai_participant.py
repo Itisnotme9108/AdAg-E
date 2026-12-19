@@ -1,4 +1,4 @@
-"""Abstract AI Media Participant interface (decoupled from mediasoup & LLM SDKs)."""
+"""Abstract AI Media Participant interface (decoupled from media providers & LLM SDKs)."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class AudioFrame:
-    """PCM or Opus audio chunk exchanged across the AI media bridge."""
+    """PCM or encoded audio chunk exchanged with a LiveKit-compatible AI participant adapter."""
 
     sample_rate: int
     channels: int
@@ -21,7 +21,7 @@ class AudioFrame:
 class AIParticipantConfig:
     room_id: str
     participant_id: str
-    display_name: str = "YourVoice AI Agent"
+    display_name: str = "YourVideo AI Agent"
     language: str = "en-US"
     stt_provider: str = "abstract"
     llm_provider: str = "abstract"
@@ -47,17 +47,15 @@ class LLMResponder(ABC):
 class TTSEngine(ABC):
     @abstractmethod
     async def synthesize_stream(self, text: str, language: str) -> AsyncIterator[AudioFrame]:
-        """Synthesize text response into audio frames ready for RTP injection."""
+        """Synthesize text response into audio frames ready to publish to the room."""
         raise NotImplementedError
 
 
 class AbstractAIParticipant(ABC):
-    """
-    Contract for an AI voice participant joining a YourVoice audio room.
+    """Contract for an AI participant joining a YourVideo room via a LiveKit-compatible client.
 
-    Implementations run outside the mediasoup worker process (connecting via
-    room access token + PlainTransport / WebRTC client) so STT, LLM, and TTS
-    pipelines remain isolated from SFU packet routing.
+    Implementations run outside the Control Plane process using short-lived participant
+    tokens issued by `MediaProvider.create_participant_token()`.
     """
 
     def __init__(
@@ -73,8 +71,8 @@ class AbstractAIParticipant(ABC):
         self.tts = tts
 
     @abstractmethod
-    async def join_room(self, token: str, signaling_url: str) -> None:
-        """Authenticate and join the target voice room."""
+    async def join_room(self, token: str, provider_url: str) -> None:
+        """Authenticate and join the target LiveKit room."""
 
     @abstractmethod
     async def receive_audio(self) -> AsyncIterator[AudioFrame]:
@@ -86,4 +84,4 @@ class AbstractAIParticipant(ABC):
 
     @abstractmethod
     async def leave_room(self) -> None:
-        """Detach from the room and release media bridge resources."""
+        """Disconnect from the room and release resources."""

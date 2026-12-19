@@ -10,7 +10,6 @@ import {
   PhoneOff,
   Plus,
   Radio,
-  RefreshCw,
   Settings2,
   Trash2,
   UserPlus,
@@ -37,10 +36,9 @@ import {
   StatusDot,
   type BadgeTone
 } from "../../components/ui/Primitives";
-import { ENV } from "../../config/env";
 import { ApiError } from "../../services/api/client";
 import { agentsApi, projectsApi, roomsApi } from "../../services/api/endpoints";
-import type { AgentConfig, AgentSession, IceServer } from "../../types/api";
+import type { AgentConfig, AgentSession } from "../../types/api";
 import { formatBytes, parseJwtClaims } from "../../utils/format";
 import { AIConfigDrawer } from "./AIConfigDrawer";
 import { AIConversationPanel, type ConversationMessage } from "./AIConversationPanel";
@@ -50,8 +48,9 @@ import { DeveloperInspector } from "./DeveloperInspector";
 interface VoicePlaygroundNavState {
   roomId?: string;
   token?: string;
-  signalingUrl?: string;
-  iceServers?: IceServer[];
+  providerUrl?: string;
+  provider?: string;
+  simulated?: boolean;
 }
 
 const AGENT_STATUS_TONES: Record<
@@ -91,10 +90,10 @@ export function VoicePlaygroundPage() {
     enableMic,
     disableMic,
     toggleMute,
+    toggleCamera,
+    toggleScreenShare,
     selectInputDevice,
     selectOutputDevice,
-    kickParticipant,
-    restartIce,
     unlockAudioPlayback,
     clearEvents
   } = useMediaSession();
@@ -106,15 +105,8 @@ export function VoicePlaygroundPage() {
   const [roomTokenInput, setRoomTokenInput] = useState(
     () => navState?.token ?? searchParams.get("token") ?? ""
   );
-  const [signalingUrlInput, setSignalingUrlInput] = useState(
-    () => navState?.signalingUrl ?? ENV.mediaWsUrl
-  );
-  const [iceServers, setIceServers] = useState<RTCIceServer[]>(() =>
-    (navState?.iceServers ?? [{ urls: ["stun:127.0.0.1:3478"] }]).map((s) => ({
-      urls: s.urls,
-      ...(s.username ? { username: s.username } : {}),
-      ...(s.credential ? { credential: s.credential } : {})
-    }))
+  const [providerUrlInput, setProviderUrlInput] = useState(
+    () => navState?.providerUrl ?? searchParams.get("url") ?? ""
   );
 
   const [participantName, setParticipantName] = useState("Developer Host");
@@ -257,16 +249,20 @@ export function VoicePlaygroundPage() {
     try {
       const room = await roomsApi.create(authToken, {
         project_id: projectId,
-        external_name: `voice-lab-${Date.now().toString().slice(-5)}`,
+        external_name: `media-lab-${Date.now().toString().slice(-5)}`,
         max_participants: 16,
-        audio_only: true,
+        media_config: { audio: true, video: true, screen_share: true },
         ttl_seconds: 7200,
         default_permissions: {
-          join: true,
-          publish_audio: true,
-          subscribe_audio: true,
-          mute_self: true,
-          disconnect_participant: true
+          can_join: true,
+          can_publish: true,
+          can_publish_audio: true,
+          can_publish_video: true,
+          can_share_screen: true,
+          can_subscribe: true,
+          can_mute_self: true,
+          can_disconnect_participants: true,
+          can_manage_room: false
         }
       });
       setRoomIdInput(room.id);
@@ -276,14 +272,7 @@ export function VoicePlaygroundPage() {
         participant_type: "human"
       });
       setRoomTokenInput(join.token);
-      setSignalingUrlInput(join.signaling_url);
-      setIceServers(
-        join.ice_servers.map((s) => ({
-          urls: s.urls,
-          ...(s.username ? { username: s.username } : {}),
-          ...(s.credential ? { credential: s.credential } : {})
-        }))
-      );
+      setProviderUrlInput(join.provider_url);
       void roomsQuery.refetch();
     } catch (err) {
       setUiError(err instanceof ApiError ? err.message : "Failed to create room and token");
@@ -315,18 +304,11 @@ export function VoicePlaygroundPage() {
         setPeerBToken(join.token);
         const tabUrl = `${window.location.origin}/tools/voice-playground?roomId=${encodeURIComponent(
           join.room_id
-        )}&token=${encodeURIComponent(join.token)}`;
+        )}&url=${encodeURIComponent(join.provider_url)}&token=${encodeURIComponent(join.token)}`;
         setPeerBUrl(tabUrl);
       } else {
         setRoomTokenInput(join.token);
-        setSignalingUrlInput(join.signaling_url);
-        setIceServers(
-          join.ice_servers.map((s) => ({
-            urls: s.urls,
-            ...(s.username ? { username: s.username } : {}),
-            ...(s.credential ? { credential: s.credential } : {})
-          }))
-        );
+        setProviderUrlInput(join.provider_url);
       }
     } catch (err) {
       setUiError(err instanceof ApiError ? err.message : "Failed to mint room access token");
@@ -344,11 +326,11 @@ export function VoicePlaygroundPage() {
     setUiError(null);
     try {
       await connectToRoom({
-        signalingUrl: signalingUrlInput.trim(),
+        providerUrl: providerUrlInput.trim(),
         roomId: roomIdInput.trim(),
         token: roomTokenInput.trim(),
-        iceServers,
-        autoEnableMic: true
+        autoEnableMic: true,
+        autoEnableCamera: false
       });
     } catch (err) {
       setUiError(err instanceof Error ? err.message : "Failed to join voice room");
@@ -603,10 +585,11 @@ export function VoicePlaygroundPage() {
                   className="font-mono"
                 />
                 <Input
-                  label="Signaling WebSocket URL"
-                  value={signalingUrlInput}
-                  onChange={(e) => setSignalingUrlInput(e.target.value)}
+                  label="LiveKit Server URL (wss://...)"
+                  value={providerUrlInput}
+                  onChange={(e) => setProviderUrlInput(e.target.value)}
                   disabled={isJoined}
+                  placeholder="wss://your-project.livekit.cloud"
                   className="font-mono"
                 />
               </div>
@@ -711,11 +694,18 @@ export function VoicePlaygroundPage() {
 
                       <Button
                         size="sm"
-                        variant="secondary"
-                        onClick={() => void restartIce()}
+                        variant={snapshot.cameraEnabled ? "primary" : "secondary"}
+                        onClick={() => void toggleCamera()}
                       >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        Restart ICE
+                        {snapshot.cameraEnabled ? "Stop Camera" : "Start Camera"}
+                      </Button>
+
+                      <Button
+                        size="sm"
+                        variant={snapshot.screenShareEnabled ? "primary" : "secondary"}
+                        onClick={() => void toggleScreenShare()}
+                      >
+                        {snapshot.screenShareEnabled ? "Stop Share" : "Share Screen"}
                       </Button>
 
                       <Button
@@ -817,17 +807,6 @@ export function VoicePlaygroundPage() {
                             <Badge tone={p.muted ? "warning" : "success"}>
                               {p.muted ? "Muted" : "Live"}
                             </Badge>
-                            {!p.isLocal && snapshot.permissions?.disconnectParticipant && (
-                              <Button
-                                size="sm"
-                                variant="danger"
-                                onClick={() =>
-                                  void kickParticipant(p.participantId, "kicked_by_host")
-                                }
-                              >
-                                Kick
-                              </Button>
-                            )}
                           </div>
                         </div>
                       );
@@ -845,7 +824,7 @@ export function VoicePlaygroundPage() {
                   <div className="rounded-md border border-dashed border-white/10 bg-[#0b0c10] px-4 py-3 text-xs text-zinc-500">
                     No AI participants in this room yet. Click{" "}
                     <span className="text-zinc-300">Add AI Participant</span> to attach Gemini
-                    through the YourVoice media bridge.
+                    through the YourVideo AI runtime adapter.
                   </div>
                 ) : (
                   <div className="space-y-2" data-testid="ai-participant-list">

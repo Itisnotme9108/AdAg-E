@@ -1,102 +1,86 @@
-# YourVoice Client SDK Usage (`@yourvoice/client-sdk`)
+# `@yourvideo/client-sdk` Usage Guide
 
-`@yourvoice/client-sdk` is a lightweight, audio-only TypeScript WebRTC SDK built on `mediasoup-client`.
+`@yourvideo/client-sdk` is YourVideo's official TypeScript client SDK powered by `livekit-client`.
 
-> **Security Rule:** Never embed project API keys (`yv_live_...`) or app secrets in browser code. Your backend calls `POST /v1/rooms/{room_id}/join` using its `X-API-Key` and returns the short-lived `token`, `room_id`, `signaling_url`, and `ice_servers` to the browser.
-
----
-
-## 1. Installation & Build
-
+## Installation
 ```bash
-cd sdk
-npm install
-npm run build
+npm install @yourvideo/client-sdk
 ```
+(Within this monorepo, `@yourvideo/client-sdk` lives in `sdk/` and builds to `sdk/dist/`.)
 
----
-
-## 2. Basic Browser Usage
+## Recommended Browser Flow (Zero Secrets in Client)
+Always mint participant tokens on your **application backend** using `X-API-Key` against `POST /v1/rooms/{room_id}/join`, return only `{ provider_url, token }` to the browser, and call `client.connect(...)`:
 
 ```ts
-import { YourVoiceClient } from "@yourvoice/client-sdk";
+import { YourVideoClient, YourVideoError } from "@yourvideo/client-sdk";
 
-// 1. Fetch room join credentials from your own backend
-const joinData = await fetch("/api/voice/join", { method: "POST" }).then((r) =>
-  r.json()
-);
+const client = new YourVideoClient();
 
-// 2. Initialize client
-const client = new YourVoiceClient({
-  signalingUrl: joinData.signaling_url,
-  iceServers: joinData.ice_servers,
-  // Optional: set "relay" to force TURN relay traversal across restrictive firewalls
-  iceTransportPolicy: "all"
-});
-
-// 3. Subscribe to events before connecting
 client.on("connectionStateChanged", (state) => {
   console.log("Connection state:", state);
 });
 
-client.on("participantJoined", (participant) => {
-  console.log("Joined:", participant.displayName);
+client.on("trackSubscribed", (event) => {
+  const el = event.attach(); // <video> or <audio>
+  document.getElementById("media-grid")?.appendChild(el);
 });
 
-client.on("trackSubscribed", ({ participantId, stream }) => {
-  const audio = new Audio();
-  audio.srcObject = stream;
-  audio.autoplay = true;
-  void audio.play();
+client.on("trackUnsubscribed", (event) => {
+  console.log("Removed track:", event.participantId, event.source);
 });
 
-client.on("participantLeft", ({ participantId }) => {
-  console.log("Left:", participantId);
+client.on("connectionQualityChanged", ({ participantId, quality, isLocal }) => {
+  console.log("Quality:", { participantId, quality, isLocal });
 });
 
-client.on("error", (err) => {
-  console.error(`[${err.code}] ${err.message}`);
-});
+client.on("reconnecting", () => console.log("Reconnecting..."));
+client.on("reconnected", () => console.log("Reconnected!"));
+client.on("error", (err: YourVideoError) => console.error(err.code, err.message));
 
-// 4. Connect, enable mic, and publish audio
 await client.connect({
-  roomId: joinData.room_id,
-  token: joinData.token
+  url: providerUrlFromBackend, // e.g. wss://<project>.livekit.cloud
+  token: tokenFromBackend,
+  roomId,
+  enableMicrophone: true,
+  enableCamera: true
 });
 
-await client.enableMicrophone();
-await client.publishAudio();
-
-// 5. Mute / Unmute
+// Controls
 await client.mute();
 await client.unmute();
+await client.disableCamera();
+await client.enableCamera();
+await client.enableScreenShare(false);
+await client.disableScreenShare();
 
-// 6. Inspect real-time WebRTC stats
-const stats = await client.getConnectionStats();
-console.log(stats.bytesSent, stats.bytesReceived);
+// Device selection
+const devices = await client.listDevices();
+if (devices.audioInputs[0]) {
+  await client.switchDevice("audioinput", devices.audioInputs[0].deviceId);
+}
 
-// 7. Leave and clean up
+// Disconnect
 await client.leave();
 ```
 
----
+## Trusted / Server-Assisted `joinRoom()`
+For trusted server tools or dev sandboxes where an `authToken` or backend `apiKey` is available:
+```ts
+const client = new YourVideoClient({
+  apiUrl: "https://api.yourvideo.example",
+  apiKey: process.env.YOURVIDEO_API_KEY
+});
 
-## 3. Public API Surface
+await client.joinRoom({
+  roomId,
+  participant: {
+    identity: "opaque-participant-id", // Never pass emails, phones, or PII
+    displayName: "Guest"
+  },
+  enableMicrophone: true,
+  enableCamera: false
+});
+```
+> **Security Note:** Never embed project master API keys in public browser or mobile bundles. If the backend runs with `MEDIA_PROVIDER=mock`, `YourVideoClient` explicitly throws `YourVideoError("SIMULATED_PROVIDER", ...)` instead of pretending a media connection succeeded.
 
-- `new YourVoiceClient(options?: YourVoiceClientOptions)` (`autoReconnect`, `maxReconnectAttempts`, `tokenRefreshMarginSeconds`, `iceTransportPolicy`, `enableVolumeIndicators`)
-- `connect(options: ConnectOptions): Promise<void>`
-- `enableMicrophone(deviceId?: string): Promise<MediaStreamTrack>`
-- `getAudioInputDevices(): Promise<MediaDeviceInfo[]>`
-- `switchMicrophone(deviceId: string): Promise<MediaStreamTrack>`
-- `publishAudio(track?: MediaStreamTrack): Promise<string>`
-- `mute(): Promise<void>`
-- `unmute(): Promise<void>`
-- `renewToken(newToken: string): Promise<void>`
-- `leave(): Promise<void>`
-- `getConnectionState(): ConnectionState`
-- `getParticipants(): ParticipantInfo[]`
-- `getLocalTrack(): MediaStreamTrack | null`
-- `getRemoteStreams(): Map<string, MediaStream>`
-- `getPermissions(): ParticipantPermissions | null`
-- `getConnectionStats(): Promise<ConnectionStatsSnapshot>`
-- `on(event, handler) / off(event, handler)` — events include `connectionStateChanged`, `participantJoined`, `participantLeft`, `trackSubscribed`, `trackEnded`, `activeSpeaker`, `volumeIndicator`, `connectionQuality`, `tokenWillExpire`, `reconnecting`, `reconnected`, `roomClosed`, `error`
+See [`sdk/examples/basic-video-room.ts`](./sdk/examples/basic-video-room.ts) for a complete example.

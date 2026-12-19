@@ -1,17 +1,16 @@
 from __future__ import annotations
 
-import base64
 from collections import defaultdict
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 import threading
 import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
 
 import bcrypt
 import jwt
@@ -23,9 +22,12 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import AccessToken, Project, ProjectApiKey, User
 from app.redis_client import get_redis
-from app.schemas import IceServerEntry, ParticipantPermissions
+from app.schemas import MediaConfig, ParticipantPermissions
 
-logger = logging.getLogger("yourvoice.security")
+logger = logging.getLogger("yourvideo.security")
+
+_EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+_PHONE_RE = re.compile(r"^\+?\d[\d\s\-().]{7,}\d$")
 
 _fallback_rl_lock = threading.Lock()
 _fallback_rl_counts: dict[tuple[str, int], int] = defaultdict(int)
@@ -65,16 +67,90 @@ def hmac_hash(value: str, pepper: str | None = None) -> str:
 def generate_api_key() -> tuple[str, str, str]:
     """Returns (plaintext_key, key_prefix, key_hash)."""
     raw_secret = secrets.token_urlsafe(32)
-    plaintext = f"yv_live_{raw_secret}"
-    prefix = plaintext[:16]
+    plaintext = f"yvid_live_{raw_secret}"
+    prefix = plaintext[:18]
     return plaintext, prefix, hmac_hash(plaintext)
 
 
 def generate_app_credentials() -> tuple[str, str, str]:
     """Returns (app_id, plaintext_app_secret, app_secret_hash)."""
-    app_id = f"yv_app_{secrets.token_hex(12)}"
-    app_secret = f"yv_sec_{secrets.token_urlsafe(32)}"
+    app_id = f"yvid_app_{secrets.token_hex(12)}"
+    app_secret = f"yvid_sec_{secrets.token_urlsafe(32)}"
     return app_id, app_secret, hmac_hash(app_secret)
+
+
+def generate_provider_room_name(project_id: uuid.UUID, room_id: uuid.UUID) -> str:
+    """Generates an isolated, opaque LiveKit room identifier decoupled from public aliases."""
+    return f"yv_{project_id.hex[:8]}_{room_id.hex}"
+
+
+def generate_opaque_provider_identity(participant_uuid: uuid.UUID) -> str:
+    """Generates an opaque LiveKit participant identity containing zero PII."""
+    return f"p_{participant_uuid.hex}"
+
+
+def sanitize_display_name(raw_name: str) -> str:
+    """Ensures participant alias sent to LiveKit never leaks email addresses or phone numbers."""
+    cleaned = "".join(ch for ch in raw_name if ch.isprintable()).strip()[:128]
+    if not cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="display_name cannot be empty",
+        )
+    if _EMAIL_RE.search(cleaned) or _PHONE_RE.match(cleaned):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="display_name must be a public alias and must not contain email addresses or phone numbers",
+        )
+    return cleaned
+
+
+def resolve_effective_permissions(
+    *,
+    room_defaults: ParticipantPermissions,
+    requested: ParticipantPermissions | None,
+    media_config: MediaConfig,
+    allow_elevate: bool = False,
+) -> ParticipantPermissions:
+    """Computes authoritative participant permissions constrained by room policy and media_config.
+
+    When `allow_elevate` is False, requested permissions can ONLY narrow (intersect)
+    `room_defaults`, preventing unauthorized permission escalation.
+    Even when `allow_elevate` is True (trusted project backend API key / owner JWT),
+    media publishing flags are strictly clamped to the room's `media_config`.
+    """
+    base = requested if (requested is not None and allow_elevate) else room_defaults
+    if requested is not None and not allow_elevate:
+        base = ParticipantPermissions(
+            can_join=room_defaults.can_join and requested.can_join,
+            can_publish=room_defaults.can_publish and requested.can_publish,
+            can_publish_audio=room_defaults.can_publish_audio and requested.can_publish_audio,
+            can_publish_video=room_defaults.can_publish_video and requested.can_publish_video,
+            can_share_screen=room_defaults.can_share_screen and requested.can_share_screen,
+            can_subscribe=room_defaults.can_subscribe and requested.can_subscribe,
+            can_mute_self=room_defaults.can_mute_self and requested.can_mute_self,
+            can_disconnect_participants=(
+                room_defaults.can_disconnect_participants and requested.can_disconnect_participants
+            ),
+            can_manage_room=room_defaults.can_manage_room and requested.can_manage_room,
+        )
+
+    pub_audio = base.can_publish_audio and media_config.audio
+    pub_video = base.can_publish_video and media_config.video
+    share_screen = base.can_share_screen and media_config.screen_share
+    can_publish = base.can_publish and (pub_audio or pub_video or share_screen)
+
+    return ParticipantPermissions(
+        can_join=base.can_join,
+        can_publish=can_publish,
+        can_publish_audio=pub_audio if can_publish else False,
+        can_publish_video=pub_video if can_publish else False,
+        can_share_screen=share_screen if can_publish else False,
+        can_subscribe=base.can_subscribe,
+        can_mute_self=base.can_mute_self,
+        can_disconnect_participants=base.can_disconnect_participants,
+        can_manage_room=base.can_manage_room,
+    )
 
 
 def create_user_jwt(user: User) -> tuple[str, int]:
@@ -90,71 +166,6 @@ def create_user_jwt(user: User) -> tuple[str, int]:
     }
     token = jwt.encode(payload, settings.jwt_secret_key, algorithm="HS256")
     return token, ttl_seconds
-
-
-def create_room_access_token(
-    *,
-    project_id: uuid.UUID,
-    room_id: uuid.UUID,
-    participant_uuid: uuid.UUID,
-    external_user_id: str,
-    display_name: str,
-    permissions: ParticipantPermissions,
-    ttl_seconds: int,
-) -> tuple[str, str, str, datetime]:
-    """Creates a signed HS256 room access token. Returns (jwt, jti, token_hash, expires_at)."""
-    settings = get_settings()
-    now = datetime.now(timezone.utc)
-    expires_at = now + timedelta(seconds=ttl_seconds)
-    jti = uuid.uuid4().hex
-    payload: dict[str, Any] = {
-        "jti": jti,
-        "type": "room_access",
-        "project_id": str(project_id),
-        "room_id": str(room_id),
-        "participant_id": str(participant_uuid),
-        "external_user_id": external_user_id,
-        "display_name": display_name,
-        "permissions": permissions.model_dump(),
-        "iat": int(now.timestamp()),
-        "exp": int(expires_at.timestamp()),
-    }
-    token = jwt.encode(payload, settings.token_signing_secret, algorithm="HS256")
-    token_hash = hmac_hash(token, settings.token_signing_secret)
-    return token, jti, token_hash, expires_at
-
-
-def decode_room_access_token(token: str) -> dict[str, Any]:
-    settings = get_settings()
-    return jwt.decode(
-        token,
-        settings.token_signing_secret,
-        algorithms=["HS256"],
-        options={"require": ["exp", "iat", "jti", "type", "project_id", "room_id", "participant_id"]},
-    )
-
-
-def build_ice_servers() -> list[IceServerEntry]:
-    settings = get_settings()
-    servers: list[IceServerEntry] = []
-
-    stun_urls = [u.strip() for u in settings.stun_urls.split(",") if u.strip()]
-    if stun_urls:
-        servers.append(IceServerEntry(urls=stun_urls))
-
-    turn_urls = [u.strip() for u in settings.turn_urls.split(",") if u.strip()]
-    if turn_urls:
-        expiry = int(time.time()) + settings.turn_credential_ttl_seconds
-        username = f"{expiry}:yourvoice"
-        digest = hmac.new(
-            settings.turn_shared_secret.encode("utf-8"),
-            username.encode("utf-8"),
-            hashlib.sha1,
-        ).digest()
-        credential = base64.b64encode(digest).decode("utf-8")
-        servers.append(IceServerEntry(urls=turn_urls, username=username, credential=credential))
-
-    return servers
 
 
 @dataclass
@@ -197,7 +208,10 @@ def get_auth_context(
                 detail="Project owner is inactive",
             )
         now = datetime.now(timezone.utc)
-        if api_key.last_used_at is None or (now - api_key.last_used_at).total_seconds() >= 60:
+        last_used = api_key.last_used_at
+        if last_used is not None and last_used.tzinfo is None:
+            last_used = last_used.replace(tzinfo=timezone.utc)
+        if last_used is None or (now - last_used).total_seconds() >= 60:
             api_key.last_used_at = now
             db.commit()
         return AuthContext(actor_type="api_key", user=None, project=project, api_key=api_key)
@@ -319,9 +333,10 @@ def verify_internal_secret(
 
 
 def _apply_rate_limit(request: Request, scope: str, limit: int) -> None:
+    settings = get_settings()
     client_ip = request.client.host if request.client else "unknown"
     bucket = int(time.time() // 60)
-    key = f"yv:ratelimit:{scope}:{client_ip}:{bucket}"
+    key = f"{settings.redis_key_prefix}:ratelimit:{scope}:{client_ip}:{bucket}"
     try:
         r = get_redis()
         count = r.incr(key)
@@ -353,9 +368,23 @@ def enforce_auth_rate_limit(request: Request) -> None:
     _apply_rate_limit(request, "auth", settings.auth_rate_limit_requests_per_minute)
 
 
+def cache_revoked_jti(jti: str, expires_at: datetime, now: datetime | None = None) -> None:
+    settings = get_settings()
+    ref_now = now or datetime.now(timezone.utc)
+    exp = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+    try:
+        r = get_redis()
+        ttl = max(60, int((exp - ref_now).total_seconds()) + 60)
+        r.setex(f"{settings.redis_key_prefix}:revoked_jti:{jti}", min(ttl, 86400), "1")
+    except Exception as exc:
+        logger.warning("Redis unavailable while caching revoked jti: %s", type(exc).__name__)
+
+
 def revoke_room_tokens(
-    db: Session, room_id: uuid.UUID, participant_id: uuid.UUID | None = None
-) -> None:
+    db: Session,
+    room_id: uuid.UUID,
+    participant_id: uuid.UUID | None = None,
+) -> list[AccessToken]:
     now = datetime.now(timezone.utc)
     stmt = select(AccessToken).where(
         AccessToken.room_id == room_id, AccessToken.revoked_at.is_(None)
@@ -364,17 +393,8 @@ def revoke_room_tokens(
         stmt = stmt.where(AccessToken.participant_id == participant_id)
     tokens = list(db.scalars(stmt))
     if not tokens:
-        return
-    try:
-        r = get_redis()
-    except Exception as exc:
-        logger.error("Redis unavailable while revoking tokens: %s", type(exc).__name__)
-        r = None
+        return []
     for tok in tokens:
         tok.revoked_at = now
-        if r is not None:
-            try:
-                ttl = max(60, int((tok.expires_at - now).total_seconds()) + 60)
-                r.setex(f"yv:revoked_jti:{tok.jti}", min(ttl, 86400), "1")
-            except Exception as exc:
-                logger.error("Failed to cache revoked token jti in Redis: %s", type(exc).__name__)
+        cache_revoked_jti(tok.jti, tok.expires_at, now=now)
+    return tokens

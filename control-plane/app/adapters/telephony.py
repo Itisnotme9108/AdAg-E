@@ -1,4 +1,4 @@
-"""Future Telephony & SIP Integration Interface (Asterisk / SIP Trunks / PSTN)."""
+"""Future Telephony & SIP Integration Interface (LiveKit SIP / Asterisk / PSTN)."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -36,13 +36,7 @@ class TelephonyCallSession:
 
 
 class TelephonyAdapter(ABC):
-    """
-    Abstract boundary for authorized SIP / Asterisk / PSTN gateway integrations.
-
-    Telephony media stays independent from browser WebRTC: an external SIP/RTP
-    gateway (e.g., Asterisk ARI/PJSIP) bridges authorized carrier calls into a
-    YourVoice room via PlainTransport.
-    """
+    """Abstract boundary for authorized SIP / PSTN gateway integrations (e.g., LiveKit SIP)."""
 
     @abstractmethod
     async def originate_call(
@@ -53,28 +47,23 @@ class TelephonyAdapter(ABC):
         sip_uri: str,
         caller_id: str,
     ) -> TelephonyCallSession:
-        """Initiate an outbound call via an authorized carrier/SIP trunk."""
+        raise NotImplementedError
 
     @abstractmethod
     async def attach_to_room(self, *, call_id: str, room_id: str) -> TelephonyCallSession:
-        """Bridge an established SIP leg into a YourVoice audio room."""
+        raise NotImplementedError
 
     @abstractmethod
     async def terminate_call(self, *, call_id: str, reason: str = "normal_clearing") -> TelephonyCallSession:
-        """Hang up the SIP leg and detach from the room."""
+        raise NotImplementedError
 
     @abstractmethod
     async def get_call_status(self, *, call_id: str) -> TelephonyCallSession | None:
-        """Inspect current status of a telephony call leg."""
+        raise NotImplementedError
 
 
 class MockTelephonyAdapter(TelephonyAdapter):
-    """
-    Development-only mock adapter.
-
-    Explicitly marks all sessions `simulated=True` so no test or caller ever
-    misrepresents a mock call as a completed PSTN/carrier call.
-    """
+    """Development-only mock adapter explicitly marked `simulated=True`."""
 
     def __init__(self) -> None:
         self._calls: dict[str, TelephonyCallSession] = {}

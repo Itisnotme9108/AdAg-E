@@ -317,7 +317,7 @@ def export_project_usage_invoice(
             content=buf.getvalue(),
             media_type="text/csv",
             headers={
-                "Content-Disposition": f'attachment; filename="yourvoice-invoice-{project.id}.csv"'
+                "Content-Disposition": f'attachment; filename="yourvideo-invoice-{project.id}.csv"'
             },
         )
 

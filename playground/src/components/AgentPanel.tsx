@@ -42,7 +42,7 @@ const LANGUAGES = [
 ];
 
 export function AgentPanel({ controlApiUrl, authToken, roomId }: AgentPanelProps) {
-  const [displayName, setDisplayName] = useState("YourVoice AI Concierge");
+  const [displayName, setDisplayName] = useState("YourVideo AI Agent");
   const [language, setLanguage] = useState("en");
   const [autoDetect, setAutoDetect] = useState(true);
   const [systemPrompt, setSystemPrompt] = useState(
@@ -235,7 +235,7 @@ export function AgentPanel({ controlApiUrl, authToken, roomId }: AgentPanelProps
             Conversational AI Voice Agent
           </h2>
           <p className="text-xs text-slate-400">
-            Multilingual VAD → STT → LLM (+tools) → TTS participant via mediasoup PlainTransport
+            Multilingual VAD → STT → LLM (+tools) → TTS AI participant (isolated runtime; LiveKit adapter target)
           </p>
         </div>
         <span

@@ -122,7 +122,7 @@ export function WebhooksPage() {
     <div>
       <PageHeader
         title="Webhooks"
-        description="Configure durable HMAC-signed outbox endpoints (`X-YourVoice-Signature`) and inspect delivery attempts."
+        description="Configure durable HMAC-signed outbox endpoints (`X-YourVideo-Signature`) and inspect delivery attempts."
         actions={
           <div className="flex flex-wrap items-end gap-3">
             <div className="w-60">
@@ -309,7 +309,7 @@ export function WebhooksPage() {
       <Modal
         open={createOpen}
         title="Add Webhook Endpoint"
-        description="Subscribe an endpoint URL to YourVoice lifecycle events."
+        description="Subscribe an endpoint URL to YourVideo lifecycle events."
         onClose={() => setCreateOpen(false)}
       >
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
@@ -317,7 +317,7 @@ export function WebhooksPage() {
             label="Target URL"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://api.yourapp.com/yourvoice/webhooks"
+            placeholder="https://api.yourapp.com/yourvideo/webhooks"
             required
           />
           <div className="space-y-2 rounded-md border border-white/10 bg-[#0b0c10] p-3">

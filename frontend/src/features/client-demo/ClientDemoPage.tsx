@@ -6,57 +6,67 @@ import {
   Radio,
   ShieldCheck,
   Users,
+  Video,
+  VideoOff,
   Volume2,
   VolumeX
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Badge, Button, Card, ErrorBanner, Input, StatusDot } from "../../components/ui/Primitives";
-import { ENV } from "../../config/env";
-import { attachAudioLevelMonitor } from "../../services/mediasoup/audioMonitor";
-import { VoiceEngine, type VoiceEngineSnapshot } from "../../services/mediasoup/voiceEngine";
+import { attachAudioLevelMonitor } from "../../services/media/audioMonitor";
+import { MediaEngine, type MediaEngineSnapshot } from "../../services/media/mediaEngine";
 import { decodeInviteCode, parseJwtClaims } from "../../utils/format";
 
 export function ClientDemoPage() {
   const [searchParams] = useSearchParams();
-  const engineRef = useRef<VoiceEngine | null>(null);
+  const engineRef = useRef<MediaEngine | null>(null);
   if (!engineRef.current) {
-    engineRef.current = new VoiceEngine();
+    engineRef.current = new MediaEngine();
   }
   const engine = engineRef.current;
 
-  const [snapshot, setSnapshot] = useState<VoiceEngineSnapshot>(() => engine.getSnapshot());
+  const [snapshot, setSnapshot] = useState<MediaEngineSnapshot>(() => engine.getSnapshot());
   const [audioLevels, setAudioLevels] = useState<Record<string, number>>({});
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
   const initialRoomId = searchParams.get("roomId") ?? "";
   const initialToken = searchParams.get("token") ?? "";
+  const initialUrl = searchParams.get("url") ?? "";
   const initialClaims = initialToken ? parseJwtClaims(initialToken) : null;
 
   const [roomOrInviteInput, setRoomOrInviteInput] = useState(initialRoomId);
+  const [providerUrlInput, setProviderUrlInput] = useState(initialUrl);
   const [tokenInput, setTokenInput] = useState(initialToken);
-  const [displayNameInput, setDisplayNameInput] = useState(
-    initialClaims?.display_name ?? ""
-  );
+  const [displayNameInput, setDisplayNameInput] = useState(initialClaims?.display_name ?? "");
   const [joining, setJoining] = useState(false);
   const [uiError, setUiError] = useState<string | null>(null);
 
   const audioRefs = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const monitorCleanupsRef = useRef<Map<string, () => void>>(new Map());
 
   useEffect(() => {
     const unsub = engine.subscribe((next) => setSnapshot(next));
     return () => {
       unsub();
-      for (const stop of monitorCleanupsRef.current.values()) {
-        stop();
-      }
+      for (const stop of monitorCleanupsRef.current.values()) stop();
       monitorCleanupsRef.current.clear();
       void engine.leave();
     };
   }, [engine]);
 
-  // Monitor local microphone audio level
+  useEffect(() => {
+    const el = localVideoRef.current;
+    if (!el) return;
+    if (snapshot.localVideoTrack) {
+      el.srcObject = new MediaStream([snapshot.localVideoTrack]);
+      void el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
+  }, [snapshot.localVideoTrack]);
+
   useEffect(() => {
     const prev = monitorCleanupsRef.current.get("local");
     prev?.();
@@ -79,7 +89,6 @@ export function ClientDemoPage() {
     return () => stop();
   }, [snapshot.localTrack]);
 
-  // Monitor remote audio tracks and play via HTMLAudioElement
   useEffect(() => {
     const activeIds = new Set(snapshot.remoteStreams.map((r) => r.participantId));
     for (const [pid, stop] of monitorCleanupsRef.current.entries()) {
@@ -98,9 +107,7 @@ export function ClientDemoPage() {
       }
       const el = audioRefs.current.get(entry.participantId);
       if (el) {
-        if (el.srcObject !== entry.stream) {
-          el.srcObject = entry.stream;
-        }
+        if (el.srcObject !== entry.stream) el.srcObject = entry.stream;
         void el
           .play()
           .then(() => setAutoplayBlocked(false))
@@ -137,6 +144,7 @@ export function ClientDemoPage() {
 
     let resolvedRoomId = roomOrInviteInput.trim();
     let resolvedToken = tokenInput.trim();
+    const resolvedUrl = providerUrlInput.trim();
 
     const maybeInvite = decodeInviteCode(resolvedRoomId);
     if (maybeInvite) {
@@ -148,24 +156,26 @@ export function ClientDemoPage() {
       setUiError("Please enter a Room ID or Invitation Code.");
       return;
     }
+    if (!resolvedUrl) {
+      setUiError("Please enter the LiveKit provider URL (wss://...) returned when creating your token.");
+      return;
+    }
     if (!resolvedToken) {
-      setUiError(
-        "A signed room invitation token is required to join. Ask the room host for a Client Demo invitation link or code."
-      );
+      setUiError("A signed room access token is required to join.");
       return;
     }
 
     setJoining(true);
     try {
       await engine.connect({
-        signalingUrl: ENV.mediaWsUrl,
+        providerUrl: resolvedUrl,
         roomId: resolvedRoomId,
         token: resolvedToken,
-        iceServers: [{ urls: ["stun:127.0.0.1:3478"] }],
-        autoEnableMic: true
+        autoEnableMic: true,
+        autoEnableCamera: false
       });
     } catch (err) {
-      setUiError(err instanceof Error ? err.message : "Unable to join voice call.");
+      setUiError(err instanceof Error ? err.message : "Unable to join room.");
     } finally {
       setJoining(false);
     }
@@ -177,64 +187,45 @@ export function ClientDemoPage() {
   };
 
   const handleUnlockPlayback = async () => {
-    for (const el of audioRefs.current.values()) {
-      await el.play();
-    }
+    for (const el of audioRefs.current.values()) await el.play();
     setAutoplayBlocked(false);
   };
 
-  const inCall =
-    snapshot.wsState === "connected" &&
-    snapshot.mediaPhase !== "disconnected" &&
-    snapshot.mediaPhase !== "idle";
-
+  const inCall = snapshot.wsState === "connected";
   const micStatus = snapshot.diagnostics.micPermission;
   const activeError = uiError ?? snapshot.errorMessage;
 
-  const callBadge =
-    snapshot.mediaPhase === "audio_flowing"
-      ? { label: "Voice Connected", tone: "success" as const }
-      : snapshot.mediaPhase === "connected_media_ready"
-        ? { label: "Media Ready", tone: "success" as const }
-        : snapshot.mediaPhase === "negotiating_transports" ||
-            snapshot.mediaPhase === "joining_room" ||
-            snapshot.mediaPhase === "connecting_ws"
-          ? { label: "Connecting Audio...", tone: "warning" as const }
-          : { label: "Disconnected", tone: "neutral" as const };
-
   return (
     <div className="flex min-h-screen flex-col bg-[#09090b] text-[#f4f4f6]">
-      {/* Clean Minimal Customer Header */}
       <header className="border-b border-white/[0.07] bg-[#0c0d11]">
         <div className="mx-auto flex h-14 max-w-4xl items-center justify-between px-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-7 w-7 items-center justify-center rounded-md border border-violet-500/40 bg-violet-600/20 text-violet-300">
               <Radio className="h-4 w-4" />
             </div>
-            <span className="text-sm font-semibold tracking-tight text-white">YourVoice</span>
+            <span className="text-sm font-semibold tracking-tight text-white">YourVideo</span>
           </div>
 
           <div className="flex items-center gap-2 text-xs text-zinc-400">
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-            <span>Encrypted Real-Time Audio</span>
+            <span>Encrypted Real-Time Audio &amp; Video</span>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-4 py-10">
+      <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-center px-4 py-10">
         {!inCall ? (
           <Card className="p-6 sm:p-8">
             <div className="mb-6">
               <Badge tone="accent" className="mb-3">
-                Live Voice Experience
+                Live Media Experience
               </Badge>
               <h1 className="text-xl font-semibold tracking-tight text-white">
-                Join a Real-Time Voice Room
+                Join a Real-Time Audio/Video Room
               </h1>
               <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-                YourVoice delivers low-latency Opus audio rooms powered by WebRTC SFU
-                infrastructure. Enter your invitation code or room credentials below to test a
-                live call.
+                YourVideo delivers low-latency WebRTC audio, video, and screen sharing powered by
+                LiveKit Cloud. Enter your room credentials below to join.
               </p>
             </div>
 
@@ -248,26 +239,33 @@ export function ClientDemoPage() {
               <Input
                 label="Room ID or Invitation Code"
                 data-testid="demo-room-input"
-                placeholder="Paste yv_inv_... code or Room ID"
+                placeholder="Paste room ID or invitation code"
                 value={roomOrInviteInput}
                 onChange={(e) => handleRoomOrInviteChange(e.target.value)}
                 required
               />
 
-              {!decodeInviteCode(roomOrInviteInput) && (
-                <Input
-                  label="Room Access Token"
-                  data-testid="demo-token-input"
-                  type="password"
-                  placeholder="Provided in your room invitation link"
-                  value={tokenInput}
-                  onChange={(e) => setTokenInput(e.target.value)}
-                  required
-                />
-              )}
+              <Input
+                label="LiveKit Server URL (wss://...)"
+                data-testid="demo-url-input"
+                placeholder="wss://your-project.livekit.cloud"
+                value={providerUrlInput}
+                onChange={(e) => setProviderUrlInput(e.target.value)}
+                required
+              />
 
               <Input
-                label="Display Name"
+                label="Participant Access Token"
+                data-testid="demo-token-input"
+                type="password"
+                placeholder="Provided by YourVideo backend"
+                value={tokenInput}
+                onChange={(e) => setTokenInput(e.target.value)}
+                required
+              />
+
+              <Input
+                label="Display Name (alias)"
                 data-testid="demo-display-name"
                 placeholder="How other participants see you"
                 value={displayNameInput}
@@ -290,12 +288,7 @@ export function ClientDemoPage() {
                     {micStatus}
                   </Badge>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void handleCheckMic()}
-                >
+                <Button type="button" size="sm" variant="secondary" onClick={() => void handleCheckMic()}>
                   {micStatus === "granted" ? (
                     <>
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
@@ -314,7 +307,7 @@ export function ClientDemoPage() {
                 loading={joining}
                 className="w-full py-2.5 text-sm"
               >
-                Join Voice Call
+                Join Room
               </Button>
             </form>
           </Card>
@@ -322,7 +315,7 @@ export function ClientDemoPage() {
           <Card className="p-6 sm:p-8">
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-4">
               <div>
-                <h1 className="text-lg font-semibold text-white">Active Voice Call</h1>
+                <h1 className="text-lg font-semibold text-white">Active Session</h1>
                 <p className="mt-0.5 text-xs text-zinc-400">
                   Signed in as{" "}
                   <span className="font-medium text-zinc-200">
@@ -330,9 +323,9 @@ export function ClientDemoPage() {
                   </span>
                 </p>
               </div>
-              <Badge tone={callBadge.tone} data-testid="demo-call-status">
-                <StatusDot tone={callBadge.tone === "neutral" ? "neutral" : callBadge.tone} />
-                {callBadge.label}
+              <Badge tone="success" data-testid="demo-call-status">
+                <StatusDot tone="success" />
+                Connected
               </Badge>
             </div>
 
@@ -351,6 +344,42 @@ export function ClientDemoPage() {
               </div>
             )}
 
+            {/* Video Grid */}
+            <div className="mb-6 grid gap-3 sm:grid-cols-2">
+              <div className="relative aspect-video overflow-hidden rounded-lg border border-white/10 bg-zinc-950">
+                <video
+                  ref={localVideoRef}
+                  autoPlay
+                  muted
+                  playsInline
+                  className="h-full w-full object-cover"
+                />
+                {!snapshot.cameraEnabled && (
+                  <div className="absolute inset-0 flex items-center justify-center text-xs text-zinc-500">
+                    Camera Off (You)
+                  </div>
+                )}
+              </div>
+              {snapshot.remoteVideoStreams.map((v) => (
+                <div
+                  key={`${v.participantId}-${v.source}`}
+                  className="relative aspect-video overflow-hidden rounded-lg border border-white/10 bg-zinc-950"
+                >
+                  <video
+                    autoPlay
+                    playsInline
+                    className="h-full w-full object-cover"
+                    ref={(el) => {
+                      if (el && el.srcObject !== v.stream) el.srcObject = v.stream;
+                    }}
+                  />
+                  <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
+                    {v.displayName} ({v.source})
+                  </span>
+                </div>
+              ))}
+            </div>
+
             <div className="mb-6 space-y-2.5" data-testid="demo-participants">
               <div className="flex items-center gap-2 text-xs font-medium text-zinc-400">
                 <Users className="h-3.5 w-3.5" />
@@ -361,54 +390,26 @@ export function ClientDemoPage() {
                 const level = p.isLocal
                   ? audioLevels.local ?? 0
                   : audioLevels[p.participantId] ?? 0;
-                const speaking =
-                  !p.muted &&
-                  (level > 0.05 || (p.speakingVolume !== undefined && p.speakingVolume > -55));
+                const speaking = !p.muted && level > 0.05;
 
                 return (
                   <div
                     key={p.participantId}
-                    data-testid={`demo-participant-${p.externalUserId}`}
-                    className={`flex items-center justify-between rounded-lg border px-4 py-3 transition-colors ${
-                      speaking
-                        ? "border-emerald-500/40 bg-emerald-500/5"
-                        : "border-white/[0.08] bg-[#0d0e13]"
-                    }`}
+                    className="flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#0d0e13] px-4 py-3"
                   >
-                    <div className="flex items-center gap-3">
-                      <div
-                        className={`flex h-9 w-9 items-center justify-center rounded-full border text-xs font-semibold ${
-                          speaking
-                            ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
-                            : "border-white/10 bg-zinc-900 text-zinc-300"
-                        }`}
-                      >
-                        {p.displayName.slice(0, 2).toUpperCase()}
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2 text-sm font-medium text-white">
-                          <span>{p.displayName}</span>
-                          {p.isLocal && <Badge tone="accent">You</Badge>}
-                        </div>
-                        <div className="text-[11px] text-zinc-500">
-                          {p.muted ? "Microphone muted" : speaking ? "Speaking" : "Connected"}
-                        </div>
-                      </div>
+                    <div className="text-sm font-medium text-white">
+                      {p.displayName} {p.isLocal && <Badge tone="accent">You</Badge>}
                     </div>
-
                     <div className="flex items-center gap-3">
-                      <div className="h-2 w-20 overflow-hidden rounded-full bg-zinc-800">
-                        <div
-                          className="h-full bg-emerald-400 transition-all duration-100"
-                          style={{
-                            width: `${Math.round((p.muted ? 0 : Math.min(1, level)) * 100)}%`
-                          }}
-                        />
-                      </div>
+                      <span className="font-mono text-[11px] text-zinc-500">
+                        {p.connectionQuality}
+                      </span>
                       {p.muted ? (
                         <VolumeX className="h-4 w-4 text-amber-400" />
                       ) : (
-                        <Volume2 className="h-4 w-4 text-emerald-400" />
+                        <Volume2
+                          className={`h-4 w-4 ${speaking ? "text-emerald-400" : "text-zinc-400"}`}
+                        />
                       )}
                     </div>
                   </div>
@@ -419,55 +420,43 @@ export function ClientDemoPage() {
             <div className="flex flex-wrap items-center justify-center gap-3 border-t border-white/[0.07] pt-5">
               <Button
                 variant={snapshot.isMuted ? "primary" : "secondary"}
-                data-testid="demo-mute-btn"
                 onClick={() => void engine.setMuted(!snapshot.isMuted)}
               >
-                {snapshot.isMuted ? (
-                  <>
-                    <MicOff className="h-4 w-4" />
-                    Unmute Microphone
-                  </>
-                ) : (
-                  <>
-                    <Mic className="h-4 w-4" />
-                    Mute Microphone
-                  </>
-                )}
+                {snapshot.isMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                {snapshot.isMuted ? "Unmute Mic" : "Mute Mic"}
               </Button>
 
-              {!snapshot.micEnabled && (
-                <Button variant="secondary" onClick={() => void engine.enableMicrophone()}>
-                  Enable Microphone
-                </Button>
-              )}
-
               <Button
-                variant="danger"
-                data-testid="demo-leave-btn"
-                onClick={() => void handleLeave()}
+                variant={snapshot.cameraEnabled ? "secondary" : "primary"}
+                onClick={() => void engine.setCameraEnabled(!snapshot.cameraEnabled)}
               >
+                {snapshot.cameraEnabled ? (
+                  <Video className="h-4 w-4" />
+                ) : (
+                  <VideoOff className="h-4 w-4" />
+                )}
+                {snapshot.cameraEnabled ? "Stop Camera" : "Start Camera"}
+              </Button>
+
+              <Button variant="danger" onClick={() => void handleLeave()}>
                 <PhoneOff className="h-4 w-4" />
-                Leave Call
+                Leave Room
               </Button>
             </div>
           </Card>
         )}
       </main>
 
-      {/* Remote Audio Playback Elements */}
       <div className="sr-only" aria-hidden="true">
         {snapshot.remoteStreams.map((entry) => (
           <audio
             key={entry.participantId}
-            data-testid={`demo-remote-audio-${entry.participantId}`}
             autoPlay
             playsInline
             ref={(el) => {
               if (el) {
                 audioRefs.current.set(entry.participantId, el);
-                if (el.srcObject !== entry.stream) {
-                  el.srcObject = entry.stream;
-                }
+                if (el.srcObject !== entry.stream) el.srcObject = entry.stream;
               } else {
                 audioRefs.current.delete(entry.participantId);
               }

@@ -12,34 +12,39 @@ import {
   applyAudioOutputDevice,
   attachAudioLevelMonitor,
   supportsAudioOutputSelection
-} from "../services/mediasoup/audioMonitor";
+} from "../services/media/audioMonitor";
 import {
-  VoiceEngine,
-  type VoiceConnectParams,
-  type VoiceEngineSnapshot
-} from "../services/mediasoup/voiceEngine";
+  MediaEngine,
+  type MediaConnectParams,
+  type MediaEngineSnapshot
+} from "../services/media/mediaEngine";
 
 interface MediaSessionContextValue {
-  snapshot: VoiceEngineSnapshot;
+  snapshot: MediaEngineSnapshot;
   audioLevels: Record<string, number>;
   clientAudioPlayedMs: Record<string, number>;
   audioInputs: MediaDeviceInfo[];
+  videoInputs: MediaDeviceInfo[];
   audioOutputs: MediaDeviceInfo[];
   selectedInputId: string;
+  selectedVideoInputId: string;
   selectedOutputId: string;
   outputSelectionSupported: boolean;
   autoplayBlocked: boolean;
   refreshDevices: () => Promise<void>;
   probeMicrophone: () => Promise<boolean>;
-  connectToRoom: (params: VoiceConnectParams) => Promise<void>;
+  connectToRoom: (params: MediaConnectParams) => Promise<void>;
   leaveRoom: () => Promise<void>;
   enableMic: (deviceId?: string) => Promise<void>;
   disableMic: () => Promise<void>;
   toggleMute: () => Promise<void>;
+  enableCamera: (deviceId?: string) => Promise<void>;
+  disableCamera: () => Promise<void>;
+  toggleCamera: () => Promise<void>;
+  toggleScreenShare: () => Promise<void>;
   selectInputDevice: (deviceId: string) => Promise<void>;
+  selectVideoDevice: (deviceId: string) => Promise<void>;
   selectOutputDevice: (deviceId: string) => Promise<void>;
-  kickParticipant: (participantId: string, reason?: string) => Promise<void>;
-  restartIce: () => Promise<void>;
   unlockAudioPlayback: () => Promise<void>;
   clearEvents: () => void;
 }
@@ -47,66 +52,51 @@ interface MediaSessionContextValue {
 const MediaSessionContext = createContext<MediaSessionContextValue | null>(null);
 
 export function MediaSessionProvider({ children }: { children: ReactNode }) {
-  const engineRef = useRef<VoiceEngine | null>(null);
+  const engineRef = useRef<MediaEngine | null>(null);
   if (!engineRef.current) {
-    engineRef.current = new VoiceEngine();
+    engineRef.current = new MediaEngine();
   }
   const engine = engineRef.current;
 
-  const [snapshot, setSnapshot] = useState<VoiceEngineSnapshot>(() => engine.getSnapshot());
+  const [snapshot, setSnapshot] = useState<MediaEngineSnapshot>(() => engine.getSnapshot());
   const [audioLevels, setAudioLevels] = useState<Record<string, number>>({});
-  const [clientAudioPlayedMs, setClientAudioPlayedMs] = useState<Record<string, number>>({});
+  const [clientAudioPlayedMs] = useState<Record<string, number>>({});
   const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
+  const [videoInputs, setVideoInputs] = useState<MediaDeviceInfo[]>([]);
   const [audioOutputs, setAudioOutputs] = useState<MediaDeviceInfo[]>([]);
   const [selectedInputId, setSelectedInputId] = useState("");
+  const [selectedVideoInputId, setSelectedVideoInputId] = useState("");
   const [selectedOutputId, setSelectedOutputId] = useState("");
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
   const audioElementsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const monitorCleanupsRef = useRef<Map<string, () => void>>(new Map());
-  const turnStartPerfRef = useRef<Record<string, number | null>>({});
   const outputSelectionSupported = supportsAudioOutputSelection();
 
-  useEffect(() => {
-    for (const evt of Object.values(snapshot.aiStates)) {
-      if (evt.state === "thinking") {
-        if (!turnStartPerfRef.current[evt.participant_id]) {
-          turnStartPerfRef.current[evt.participant_id] = performance.now();
-        }
-      } else if (evt.state === "listening" || evt.state === "disconnected" || evt.state === "interrupted") {
-        turnStartPerfRef.current[evt.participant_id] = null;
-      }
-    }
-  }, [snapshot.aiStates]);
-
-  useEffect(() => {
-    return engine.subscribe((next) => setSnapshot(next));
-  }, [engine]);
+  useEffect(() => engine.subscribe((next) => setSnapshot(next)), [engine]);
 
   const refreshDevices = useCallback(async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
       const inputs = devices.filter((d) => d.kind === "audioinput");
+      const vInputs = devices.filter((d) => d.kind === "videoinput");
       const outputs = devices.filter((d) => d.kind === "audiooutput");
       setAudioInputs(inputs);
+      setVideoInputs(vInputs);
       setAudioOutputs(outputs);
-      if (inputs.length > 0 && !selectedInputId) {
-        setSelectedInputId(inputs[0].deviceId);
-      }
-      if (outputs.length > 0 && !selectedOutputId) {
-        setSelectedOutputId(outputs[0].deviceId);
-      }
+      if (inputs.length > 0 && !selectedInputId) setSelectedInputId(inputs[0].deviceId);
+      if (vInputs.length > 0 && !selectedVideoInputId) setSelectedVideoInputId(vInputs[0].deviceId);
+      if (outputs.length > 0 && !selectedOutputId) setSelectedOutputId(outputs[0].deviceId);
     } catch {
-      // Ignore enumerate errors before mic permission
+      // Ignore enumerate errors before permission
     }
-  }, [selectedInputId, selectedOutputId]);
+  }, [selectedInputId, selectedVideoInputId, selectedOutputId]);
 
   useEffect(() => {
     void refreshDevices();
   }, [refreshDevices]);
 
-  // Monitor local microphone track RMS level
   useEffect(() => {
     const prev = monitorCleanupsRef.current.get("local");
     prev?.();
@@ -126,15 +116,11 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
       setAudioLevels((curr) => ({ ...curr, local: level }));
     });
     monitorCleanupsRef.current.set("local", stop);
-    return () => {
-      stop();
-    };
+    return () => stop();
   }, [snapshot.localTrack]);
 
-  // Monitor remote audio tracks + attach HTMLAudioElements for playback
   useEffect(() => {
     const activeIds = new Set(snapshot.remoteStreams.map((r) => r.participantId));
-
     for (const [pid, stop] of monitorCleanupsRef.current.entries()) {
       if (pid !== "local" && !activeIds.has(pid)) {
         stop();
@@ -146,23 +132,13 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
       if (!monitorCleanupsRef.current.has(entry.participantId)) {
         const stop = attachAudioLevelMonitor(entry.track, (level) => {
           setAudioLevels((curr) => ({ ...curr, [entry.participantId]: level }));
-          if (level > 0.015) {
-            const startedAt = turnStartPerfRef.current[entry.participantId];
-            if (startedAt) {
-              const delta = Math.max(1, Math.round(performance.now() - startedAt));
-              turnStartPerfRef.current[entry.participantId] = null;
-              setClientAudioPlayedMs((curr) => ({ ...curr, [entry.participantId]: delta }));
-            }
-          }
         });
         monitorCleanupsRef.current.set(entry.participantId, stop);
       }
 
       const el = audioElementsRef.current.get(entry.participantId);
       if (el) {
-        if (el.srcObject !== entry.stream) {
-          el.srcObject = entry.stream;
-        }
+        if (el.srcObject !== entry.stream) el.srcObject = entry.stream;
         if (selectedOutputId && outputSelectionSupported) {
           void applyAudioOutputDevice(el, selectedOutputId).catch(() => {});
         }
@@ -180,9 +156,7 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     return () => {
-      for (const stop of monitorCleanupsRef.current.values()) {
-        stop();
-      }
+      for (const stop of monitorCleanupsRef.current.values()) stop();
       monitorCleanupsRef.current.clear();
       void engine.leave();
     };
@@ -190,21 +164,20 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
 
   const probeMicrophone = useCallback(async () => {
     const ok = await engine.probeMicrophonePermission(selectedInputId || undefined);
-    if (ok) {
-      await refreshDevices();
-    }
+    if (ok) await refreshDevices();
     return ok;
   }, [engine, selectedInputId, refreshDevices]);
 
   const connectToRoom = useCallback(
-    async (params: VoiceConnectParams) => {
+    async (params: MediaConnectParams) => {
       await engine.connect({
         ...params,
-        micDeviceId: params.micDeviceId ?? (selectedInputId || undefined)
+        micDeviceId: params.micDeviceId ?? (selectedInputId || undefined),
+        cameraDeviceId: params.cameraDeviceId ?? (selectedVideoInputId || undefined)
       });
       await refreshDevices();
     },
-    [engine, selectedInputId, refreshDevices]
+    [engine, selectedInputId, selectedVideoInputId, refreshDevices]
   );
 
   const leaveRoom = useCallback(async () => {
@@ -228,14 +201,45 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
     await engine.setMuted(!snapshot.isMuted);
   }, [engine, snapshot.isMuted]);
 
+  const enableCamera = useCallback(
+    async (deviceId?: string) => {
+      await engine.enableCamera(deviceId ?? (selectedVideoInputId || undefined));
+      await refreshDevices();
+    },
+    [engine, selectedVideoInputId, refreshDevices]
+  );
+
+  const disableCamera = useCallback(async () => {
+    await engine.disableCamera();
+  }, [engine]);
+
+  const toggleCamera = useCallback(async () => {
+    await engine.setCameraEnabled(!snapshot.cameraEnabled, selectedVideoInputId || undefined);
+    await refreshDevices();
+  }, [engine, snapshot.cameraEnabled, selectedVideoInputId, refreshDevices]);
+
+  const toggleScreenShare = useCallback(async () => {
+    await engine.setScreenShareEnabled(!snapshot.screenShareEnabled);
+  }, [engine, snapshot.screenShareEnabled]);
+
   const selectInputDevice = useCallback(
     async (deviceId: string) => {
       setSelectedInputId(deviceId);
-      if (snapshot.wsState === "connected" && snapshot.micEnabled) {
-        await engine.enableMicrophone(deviceId || undefined);
+      if (snapshot.wsState === "connected") {
+        await engine.switchInputDevice(deviceId);
       }
     },
-    [engine, snapshot.wsState, snapshot.micEnabled]
+    [engine, snapshot.wsState]
+  );
+
+  const selectVideoDevice = useCallback(
+    async (deviceId: string) => {
+      setSelectedVideoInputId(deviceId);
+      if (snapshot.wsState === "connected") {
+        await engine.switchVideoDevice(deviceId);
+      }
+    },
+    [engine, snapshot.wsState]
   );
 
   const selectOutputDevice = useCallback(
@@ -250,22 +254,9 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
   );
 
   const unlockAudioPlayback = useCallback(async () => {
-    for (const el of audioElementsRef.current.values()) {
-      await el.play();
-    }
+    for (const el of audioElementsRef.current.values()) await el.play();
     setAutoplayBlocked(false);
   }, []);
-
-  const kickParticipant = useCallback(
-    async (participantId: string, reason?: string) => {
-      await engine.disconnectRemoteParticipant(participantId, reason);
-    },
-    [engine]
-  );
-
-  const restartIce = useCallback(async () => {
-    await engine.restartIce();
-  }, [engine]);
 
   const clearEvents = useCallback(() => {
     engine.clearEvents();
@@ -277,8 +268,10 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
       audioLevels,
       clientAudioPlayedMs,
       audioInputs,
+      videoInputs,
       audioOutputs,
       selectedInputId,
+      selectedVideoInputId,
       selectedOutputId,
       outputSelectionSupported,
       autoplayBlocked,
@@ -289,10 +282,13 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
       enableMic,
       disableMic,
       toggleMute,
+      enableCamera,
+      disableCamera,
+      toggleCamera,
+      toggleScreenShare,
       selectInputDevice,
+      selectVideoDevice,
       selectOutputDevice,
-      kickParticipant,
-      restartIce,
       unlockAudioPlayback,
       clearEvents
     }),
@@ -301,8 +297,10 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
       audioLevels,
       clientAudioPlayedMs,
       audioInputs,
+      videoInputs,
       audioOutputs,
       selectedInputId,
+      selectedVideoInputId,
       selectedOutputId,
       outputSelectionSupported,
       autoplayBlocked,
@@ -313,10 +311,13 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
       enableMic,
       disableMic,
       toggleMute,
+      enableCamera,
+      disableCamera,
+      toggleCamera,
+      toggleScreenShare,
       selectInputDevice,
+      selectVideoDevice,
       selectOutputDevice,
-      kickParticipant,
-      restartIce,
       unlockAudioPlayback,
       clearEvents
     ]
@@ -335,9 +336,7 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
             ref={(el) => {
               if (el) {
                 audioElementsRef.current.set(entry.participantId, el);
-                if (el.srcObject !== entry.stream) {
-                  el.srcObject = entry.stream;
-                }
+                if (el.srcObject !== entry.stream) el.srcObject = entry.stream;
               } else {
                 audioElementsRef.current.delete(entry.participantId);
               }
@@ -351,8 +350,6 @@ export function MediaSessionProvider({ children }: { children: ReactNode }) {
 
 export function useMediaSession(): MediaSessionContextValue {
   const ctx = useContext(MediaSessionContext);
-  if (!ctx) {
-    throw new Error("useMediaSession must be used inside MediaSessionProvider");
-  }
+  if (!ctx) throw new Error("useMediaSession must be used inside MediaSessionProvider");
   return ctx;
 }

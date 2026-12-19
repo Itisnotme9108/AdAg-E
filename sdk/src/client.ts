@@ -1,948 +1,654 @@
-import { Device, types as mediasoupClientTypes } from "mediasoup-client";
-import { SignalingClient } from "./signaling.js";
 import {
+  ConnectionQuality,
+  ConnectionState as LkConnectionState,
+  Room,
+  RoomEvent,
+  Track,
+  type LocalTrackPublication,
+  type Participant,
+  type RemoteParticipant,
+  type RemoteTrack,
+  type RemoteTrackPublication,
+  type TrackPublication
+} from "livekit-client";
+import {
+  YourVideoError,
   type ConnectOptions,
-  type ConnectionQualityReport,
   type ConnectionState,
   type ConnectionStatsSnapshot,
+  type JoinRoomOptions,
+  type LocalTrackEvent,
+  type MediaDeviceList,
   type NetworkQualityLevel,
   type ParticipantInfo,
-  type ParticipantPermissions,
-  type SpeakerVolumeInfo,
-  type YourVoiceClientOptions,
-  YourVoiceError,
-  type YourVoiceEventMap
+  type RemoteTrackEvent,
+  type RoomJoinApiResponse,
+  type SpeakerInfo,
+  type TrackKind,
+  type TrackSource,
+  type YourVideoClientOptions,
+  type YourVideoEventMap
 } from "./types.js";
 
-type ListenerMap = {
-  [K in keyof YourVoiceEventMap]: Set<YourVoiceEventMap[K]>;
-};
+type EventKey = keyof YourVideoEventMap;
+type Listener<K extends EventKey> = YourVideoEventMap[K];
 
-interface JoinedRoomResponse {
-  roomId: string;
-  participantId: string;
-  externalUserId: string;
-  displayName: string;
-  permissions: ParticipantPermissions;
-  routerRtpCapabilities: mediasoupClientTypes.RtpCapabilities;
-  peers: Array<{
-    participantId: string;
-    externalUserId: string;
-    displayName: string;
-    muted: boolean;
-    producers: Array<{ producerId: string; kind: string }>;
-  }>;
-}
-
-interface TransportCreatedResponse {
-  direction: "send" | "recv";
-  transportId: string;
-  iceParameters: mediasoupClientTypes.IceParameters;
-  iceCandidates: mediasoupClientTypes.IceCandidate[];
-  dtlsParameters: mediasoupClientTypes.DtlsParameters;
-}
-
-interface ConsumerCreatedResponse {
-  consumerId: string;
-  producerId: string;
-  producerPeerId: string;
-  kind: "audio";
-  rtpParameters: mediasoupClientTypes.RtpParameters;
-  producerPaused: boolean;
-}
-
-function parseJwtExpiryMs(token: string): number | undefined {
-  try {
-    const parts = token.split(".");
-    if (parts.length !== 3) return undefined;
-    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-    const decoded = typeof atob === "function" ? atob(padded) : "";
-    if (!decoded) return undefined;
-    const claims = JSON.parse(decoded) as { exp?: number };
-    return typeof claims.exp === "number" ? claims.exp * 1000 : undefined;
-  } catch {
-    return undefined;
+function mapConnectionState(state: LkConnectionState | string): ConnectionState {
+  switch (state) {
+    case LkConnectionState.Connected:
+      return "connected";
+    case LkConnectionState.Connecting:
+      return "connecting";
+    case LkConnectionState.Reconnecting:
+    case LkConnectionState.SignalReconnecting:
+      return "reconnecting";
+    case LkConnectionState.Disconnected:
+    default:
+      return "disconnected";
   }
 }
 
-export class YourVoiceClient {
-  private readonly options: YourVoiceClientOptions;
-  private signaling: SignalingClient | null = null;
-  private device: Device | null = null;
-  private sendTransport: mediasoupClientTypes.Transport | null = null;
-  private recvTransport: mediasoupClientTypes.Transport | null = null;
-  private localTrack: MediaStreamTrack | null = null;
-  private localProducer: mediasoupClientTypes.Producer | null = null;
-  private consumers = new Map<
-    string,
-    { consumer: mediasoupClientTypes.Consumer; participantId: string }
-  >();
-  private remoteStreams = new Map<string, MediaStream>();
-  private participants = new Map<string, ParticipantInfo>();
+function mapQuality(q: ConnectionQuality | string | undefined): NetworkQualityLevel {
+  switch (q) {
+    case ConnectionQuality.Excellent:
+      return "excellent";
+    case ConnectionQuality.Good:
+      return "good";
+    case ConnectionQuality.Poor:
+      return "poor";
+    case ConnectionQuality.Lost:
+      return "lost";
+    default:
+      return "unknown";
+  }
+}
 
-  private connectionState: ConnectionState = "disconnected";
-  private roomId: string | null = null;
-  private localParticipantId: string | null = null;
-  private permissions: ParticipantPermissions | null = null;
-  private leaving = false;
-  private wasPublishing = false;
-  private localMuted = false;
+function mapTrackKind(kind: Track.Kind | string | undefined): TrackKind {
+  return kind === Track.Kind.Video || kind === "video" ? "video" : "audio";
+}
 
-  private lastConnectOpts: ConnectOptions | null = null;
-  private reconnectAttempts = 0;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private tokenExpiryTimer: ReturnType<typeof setTimeout> | null = null;
-  private qualityTimer: ReturnType<typeof setInterval> | null = null;
-  private prevPacketsTotal = 0;
-  private prevPacketsLost = 0;
+function mapTrackSource(source: Track.Source | string | undefined): TrackSource {
+  switch (source) {
+    case Track.Source.Microphone:
+    case "microphone":
+      return "microphone";
+    case Track.Source.Camera:
+    case "camera":
+      return "camera";
+    case Track.Source.ScreenShare:
+    case "screen_share":
+      return "screen_share";
+    case Track.Source.ScreenShareAudio:
+    case "screen_share_audio":
+      return "screen_share_audio";
+    default:
+      return "unknown";
+  }
+}
 
-  private listeners: ListenerMap = {
-    connectionStateChanged: new Set(),
-    participantJoined: new Set(),
-    participantLeft: new Set(),
-    participantMuted: new Set(),
-    participantUnmuted: new Set(),
-    activeSpeaker: new Set(),
-    volumeIndicator: new Set(),
-    connectionQuality: new Set(),
-    tokenWillExpire: new Set(),
-    trackSubscribed: new Set(),
-    trackUnsubscribed: new Set(),
-    roomClosed: new Set(),
-    error: new Set()
+function toParticipantInfo(p: Participant, isLocal: boolean): ParticipantInfo {
+  return {
+    participantId: p.sid || p.identity,
+    identity: p.identity,
+    displayName: p.name || p.identity,
+    isLocal,
+    isSpeaking: Boolean(p.isSpeaking),
+    audioEnabled: Boolean(p.isMicrophoneEnabled),
+    videoEnabled: Boolean(p.isCameraEnabled),
+    screenShareEnabled: Boolean(p.isScreenShareEnabled),
+    connectionQuality: mapQuality(p.connectionQuality)
   };
+}
 
-  constructor(options: YourVoiceClientOptions = {}) {
+export class YourVideoClient {
+  private readonly options: YourVideoClientOptions;
+  private room: Room | null = null;
+  private activeRoomId: string | undefined;
+  private connectionState: ConnectionState = "disconnected";
+  private lastJoinMetadata: RoomJoinApiResponse | null = null;
+  private listeners = new Map<EventKey, Set<(...args: unknown[]) => void>>();
+
+  constructor(options: YourVideoClientOptions = {}) {
     this.options = options;
   }
 
-  public on<K extends keyof YourVoiceEventMap>(
-    event: K,
-    handler: YourVoiceEventMap[K]
-  ): () => void {
-    this.listeners[event].add(handler);
-    return () => this.off(event, handler);
+  public on<K extends EventKey>(event: K, listener: Listener<K>): () => void {
+    let set = this.listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(event, set);
+    }
+    set.add(listener as (...args: unknown[]) => void);
+    return () => this.off(event, listener);
   }
 
-  public off<K extends keyof YourVoiceEventMap>(
-    event: K,
-    handler: YourVoiceEventMap[K]
-  ): void {
-    this.listeners[event].delete(handler);
+  public off<K extends EventKey>(event: K, listener: Listener<K>): void {
+    this.listeners.get(event)?.delete(listener as (...args: unknown[]) => void);
   }
 
-  private emit<K extends keyof YourVoiceEventMap>(
+  private emit<K extends EventKey>(
     event: K,
-    ...args: Parameters<YourVoiceEventMap[K]>
+    ...args: Parameters<YourVideoEventMap[K]>
   ): void {
-    for (const handler of this.listeners[event]) {
-      (handler as (...a: unknown[]) => void)(...args);
+    const set = this.listeners.get(event);
+    if (!set) return;
+    for (const fn of set) {
+      try {
+        fn(...args);
+      } catch {
+        // Keep listener exceptions isolated from room lifecycle
+      }
     }
   }
 
-  private setConnectionState(state: ConnectionState): void {
-    if (this.connectionState !== state) {
-      this.connectionState = state;
-      this.emit("connectionStateChanged", state);
-    }
+  private setState(next: ConnectionState): void {
+    if (this.connectionState === next) return;
+    this.connectionState = next;
+    this.emit("connectionStateChanged", next);
   }
 
   public getConnectionState(): ConnectionState {
     return this.connectionState;
   }
 
+  public getActiveRoomId(): string | undefined {
+    return this.activeRoomId;
+  }
+
+  public getLastJoinResponse(): RoomJoinApiResponse | null {
+    return this.lastJoinMetadata;
+  }
+
+  /**
+   * Returns the underlying LiveKit `Room` instance only if connected.
+   * Prefer the typed `YourVideoClient` methods for provider-agnostic code.
+   */
   public getParticipants(): ParticipantInfo[] {
-    return Array.from(this.participants.values());
-  }
-
-  public getLocalTrack(): MediaStreamTrack | null {
-    return this.localTrack;
-  }
-
-  public getRemoteStreams(): Map<string, MediaStream> {
-    return new Map(this.remoteStreams);
-  }
-
-  public getPermissions(): ParticipantPermissions | null {
-    return this.permissions;
-  }
-
-  public async getAudioInputDevices(): Promise<MediaDeviceInfo[]> {
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) {
-      return [];
+    if (!this.room) return [];
+    const list: ParticipantInfo[] = [toParticipantInfo(this.room.localParticipant, true)];
+    for (const p of this.room.remoteParticipants.values()) {
+      list.push(toParticipantInfo(p, false));
     }
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    return devices.filter((d) => d.kind === "audioinput");
+    return list;
   }
 
-  public async switchMicrophone(deviceId?: string): Promise<MediaStreamTrack> {
-    return await this.enableMicrophone(deviceId);
+  public getLocalParticipant(): ParticipantInfo | null {
+    if (!this.room) return null;
+    return toParticipantInfo(this.room.localParticipant, true);
   }
 
-  public async connect(opts: ConnectOptions): Promise<void> {
-    if (
-      this.connectionState === "connected" ||
-      this.connectionState === "connecting" ||
-      this.connectionState === "reconnecting"
-    ) {
-      throw new YourVoiceError("ALREADY_CONNECTED", "Client is already connected or connecting");
+  public getConnectionQuality(): NetworkQualityLevel {
+    if (!this.room) return "unknown";
+    return mapQuality(this.room.localParticipant.connectionQuality);
+  }
+
+  /**
+   * Requests a short-lived room access token from the YourVideo Control Plane
+   * (when `token` is not supplied directly) and connects to LiveKit Cloud.
+   *
+   * SECURITY: In browsers, prefer minting tokens on your own backend and
+   * calling `connect({ url, token })` so project API keys are never exposed.
+   */
+  public async joinRoom(options: JoinRoomOptions): Promise<ParticipantInfo[]> {
+    let url = options.url;
+    let token = options.token;
+
+    if (!url || !token) {
+      if (!this.options.apiUrl) {
+        throw new YourVideoError(
+          "MISSING_API_URL",
+          "apiUrl is required when joining a room without pre-minted url and token"
+        );
+      }
+      if (!this.options.apiKey && !this.options.authToken) {
+        throw new YourVideoError(
+          "MISSING_CREDENTIALS",
+          "Provide pre-minted { url, token } from your backend, or configure authToken / apiKey for trusted environments"
+        );
+      }
+
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json"
+      };
+      if (this.options.apiKey) {
+        headers["X-API-Key"] = this.options.apiKey;
+      } else if (this.options.authToken) {
+        headers["Authorization"] = `Bearer ${this.options.authToken}`;
+      }
+
+      const base = this.options.apiUrl.replace(/\/+$/, "");
+      let resp: Response;
+      try {
+        resp = await fetch(`${base}/v1/rooms/${encodeURIComponent(options.roomId)}/join`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            participant_id: options.participant.identity,
+            display_name: options.participant.displayName,
+            participant_type: options.participant.type ?? "human",
+            ...(options.tokenTtlSeconds ? { token_ttl_seconds: options.tokenTtlSeconds } : {})
+          })
+        });
+      } catch (err) {
+        throw new YourVideoError(
+          "NETWORK_ERROR",
+          "Failed to contact YourVideo Control Plane API",
+          err
+        );
+      }
+
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => "");
+        throw new YourVideoError(
+          `HTTP_${resp.status}`,
+          text || `Control Plane rejected join request (${resp.status})`
+        );
+      }
+
+      const joinData = (await resp.json()) as RoomJoinApiResponse;
+      if (joinData.simulated) {
+        throw new YourVideoError(
+          "SIMULATED_PROVIDER",
+          "Control Plane is running with MEDIA_PROVIDER=mock (simulated=true). Configure LiveKit Cloud credentials for real media connections.",
+          joinData
+        );
+      }
+      this.lastJoinMetadata = joinData;
+      url = joinData.provider_url;
+      token = joinData.token;
     }
 
-    const signalingUrl = opts.signalingUrl ?? this.options.signalingUrl;
-    if (!signalingUrl) {
-      throw new YourVoiceError(
-        "MISSING_SIGNALING_URL",
-        "signalingUrl must be provided in constructor or connect()"
+    await this.connect({
+      url,
+      token,
+      roomId: options.roomId,
+      enableMicrophone: options.enableMicrophone,
+      enableCamera: options.enableCamera,
+      autoSubscribe: options.autoSubscribe
+    });
+    return this.getParticipants();
+  }
+
+  /**
+   * Connects directly to LiveKit Cloud using a backend-issued URL and participant token.
+   */
+  public async connect(options: ConnectOptions): Promise<void> {
+    if (!options.url || !options.token) {
+      throw new YourVideoError("INVALID_CONNECT_OPTIONS", "Both url and token are required");
+    }
+    if (options.url.startsWith("mock://")) {
+      throw new YourVideoError(
+        "SIMULATED_PROVIDER",
+        "Cannot open WebRTC session against mock:// URL. Configure LiveKit Cloud (wss://...) credentials."
       );
     }
 
-    this.leaving = false;
-    this.reconnectAttempts = 0;
-    this.lastConnectOpts = { ...opts, signalingUrl };
-    this.roomId = opts.roomId;
-    this.setConnectionState("connecting");
+    if (this.room) {
+      await this.leave();
+    }
 
-    await this.performConnect(this.lastConnectOpts, false);
-  }
+    this.activeRoomId = options.roomId;
+    this.setState("connecting");
 
-  private async performConnect(
-    opts: ConnectOptions,
-    isReconnect: boolean
-  ): Promise<void> {
-    const signalingUrl = opts.signalingUrl ?? this.options.signalingUrl!;
+    const room = (
+      this.options.roomFactory
+        ? this.options.roomFactory()
+        : new Room({
+            adaptiveStream: this.options.adaptiveStream ?? true,
+            dynacast: this.options.dynacast ?? true
+          })
+    ) as Room;
+
+    this.room = room;
+    this.bindRoomEvents(room);
+
     try {
-      const signaling = new SignalingClient(
-        (type, payload) => this.handleServerEvent(type, payload),
-        (reason) => {
-          if (!this.leaving) {
-            this.handleUnexpectedDisconnect(reason);
-          }
-        }
-      );
-      this.signaling = signaling;
-
-      await signaling.connect(signalingUrl);
-
-      const joined = await signaling.request<JoinedRoomResponse>("room.join", {
-        roomId: opts.roomId,
-        token: opts.token
+      await room.connect(options.url, options.token, {
+        autoSubscribe: options.autoSubscribe ?? true
       });
+      this.setState("connected");
 
-      this.localParticipantId = joined.participantId;
-      this.permissions = joined.permissions;
-
-      this.participants.set(joined.participantId, {
-        participantId: joined.participantId,
-        externalUserId: joined.externalUserId,
-        displayName: joined.displayName,
-        muted: this.localMuted,
-        isLocal: true,
-        producerIds: []
-      });
-
-      const device = new Device();
-      await device.load({ routerRtpCapabilities: joined.routerRtpCapabilities });
-      this.device = device;
-
-      const iceServers = opts.iceServers ?? this.options.iceServers ?? [];
-      const iceTransportPolicy =
-        opts.iceTransportPolicy ?? this.options.iceTransportPolicy;
-
-      if (joined.permissions.publishAudio) {
-        this.sendTransport = await this.createTransport(
-          "send",
-          iceServers,
-          iceTransportPolicy
-        );
+      if (options.enableMicrophone) {
+        await this.enableMicrophone();
       }
-      if (joined.permissions.subscribeAudio) {
-        this.recvTransport = await this.createTransport(
-          "recv",
-          iceServers,
-          iceTransportPolicy
-        );
-      }
-
-      for (const peer of joined.peers) {
-        const info: ParticipantInfo = {
-          participantId: peer.participantId,
-          externalUserId: peer.externalUserId,
-          displayName: peer.displayName,
-          muted: peer.muted,
-          isLocal: false,
-          producerIds: peer.producers.map((p) => p.producerId)
-        };
-        this.participants.set(peer.participantId, info);
-        this.emit("participantJoined", info);
-
-        if (joined.permissions.subscribeAudio) {
-          for (const prod of peer.producers) {
-            if (prod.kind === "audio") {
-              await this.consumeProducer(prod.producerId);
-            }
-          }
-        }
-      }
-
-      this.reconnectAttempts = 0;
-      this.setConnectionState("connected");
-      this.scheduleTokenExpiryWarning(opts);
-      this.startQualityMonitor();
-
-      if (isReconnect && this.wasPublishing && this.localTrack && joined.permissions.publishAudio) {
-        await this.publishAudio(this.localTrack);
-        if (this.localMuted) {
-          await this.mute();
-        }
+      if (options.enableCamera) {
+        await this.enableCamera();
       }
     } catch (err) {
-      const yvErr =
-        err instanceof YourVoiceError
+      this.room = null;
+      this.setState("error");
+      const wrapped =
+        err instanceof YourVideoError
           ? err
-          : new YourVoiceError(
+          : new YourVideoError(
               "CONNECT_FAILED",
-              err instanceof Error ? err.message : String(err)
+              err instanceof Error ? err.message : "Failed to connect to media room",
+              err
             );
-      this.cleanupMedia(!isReconnect);
-      this.signaling?.close();
-      this.signaling = null;
-      if (!isReconnect) {
-        this.setConnectionState("error");
+      this.emit("error", wrapped);
+      throw wrapped;
+    }
+  }
+
+  private bindRoomEvents(room: Room): void {
+    room.on(RoomEvent.ConnectionStateChanged, (state: LkConnectionState) => {
+      if (this.room !== room) return;
+      this.setState(mapConnectionState(state));
+    });
+
+    room.on(RoomEvent.Reconnecting, () => {
+      if (this.room !== room) return;
+      this.setState("reconnecting");
+      this.emit("reconnecting");
+    });
+
+    room.on(RoomEvent.Reconnected, () => {
+      if (this.room !== room) return;
+      this.setState("connected");
+      this.emit("reconnected");
+    });
+
+    room.on(RoomEvent.Disconnected, (reason?: unknown) => {
+      if (this.room !== room) return;
+      const reasonStr = reason !== undefined ? String(reason) : "disconnected";
+      this.room = null;
+      this.setState("disconnected");
+      this.emit("disconnected", { roomId: this.activeRoomId, reason: reasonStr });
+      if (/room.?deleted|closed/i.test(reasonStr)) {
+        this.emit("roomClosed", { roomId: this.activeRoomId, reason: reasonStr });
       }
-      this.emit("error", yvErr);
-      throw yvErr;
-    }
-  }
+    });
 
-  private handleUnexpectedDisconnect(reason: string): void {
-    this.stopTimers();
-    this.cleanupMedia(false);
-    this.signaling = null;
+    room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
+      this.emit("participantJoined", toParticipantInfo(participant, false));
+    });
 
-    const autoReconnect = this.options.autoReconnect ?? true;
-    const maxAttempts = this.options.maxReconnectAttempts ?? 5;
-    const nonRecoverable =
-      reason.includes("Disconnected by") ||
-      reason.includes("kicked") ||
-      reason.includes("banned") ||
-      reason.includes("Replaced by new connection");
-
-    if (!autoReconnect || nonRecoverable || !this.lastConnectOpts || this.reconnectAttempts >= maxAttempts) {
-      this.cleanupMedia(true);
-      this.setConnectionState("disconnected");
-      this.emit(
-        "error",
-        new YourVoiceError("DISCONNECTED", `Signaling disconnected: ${reason}`)
-      );
-      return;
-    }
-
-    this.reconnectAttempts += 1;
-    const baseDelay = this.options.reconnectBaseDelayMs ?? 500;
-    const delayMs = Math.min(10_000, baseDelay * 2 ** (this.reconnectAttempts - 1));
-    this.setConnectionState("reconnecting");
-
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      if (this.leaving || !this.lastConnectOpts) return;
-      void this.performConnect(this.lastConnectOpts, true).catch(() => {
-        if (!this.leaving) {
-          this.handleUnexpectedDisconnect("reconnect_attempt_failed");
-        }
+    room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
+      this.emit("participantLeft", {
+        participantId: participant.sid || participant.identity,
+        identity: participant.identity
       });
-    }, delayMs);
-  }
+    });
 
-  private scheduleTokenExpiryWarning(opts: ConnectOptions): void {
-    if (this.tokenExpiryTimer) {
-      clearTimeout(this.tokenExpiryTimer);
-      this.tokenExpiryTimer = null;
-    }
-    const expiresAtMs =
-      typeof opts.tokenExpiresAt === "number"
-        ? opts.tokenExpiresAt
-        : typeof opts.tokenExpiresAt === "string"
-          ? Date.parse(opts.tokenExpiresAt)
-          : parseJwtExpiryMs(opts.token);
-
-    if (!expiresAtMs || Number.isNaN(expiresAtMs)) return;
-
-    const remainingMs = expiresAtMs - Date.now();
-    if (remainingMs <= 0) return;
-
-    const leadMs = Math.min(60_000, Math.round(remainingMs * 0.2));
-    const triggerInMs = Math.max(500, remainingMs - leadMs);
-
-    this.tokenExpiryTimer = setTimeout(() => {
-      this.tokenExpiryTimer = null;
-      if (this.leaving || !this.roomId) return;
-      const payload = { roomId: this.roomId, expiresAt: expiresAtMs };
-      this.emit("tokenWillExpire", payload);
-      if (this.options.onTokenWillExpire) {
-        void Promise.resolve(this.options.onTokenWillExpire(payload))
-          .then((freshToken) => {
-            if (typeof freshToken === "string" && freshToken.trim()) {
-              return this.renewToken(freshToken.trim());
+    room.on(
+      RoomEvent.TrackSubscribed,
+      (track: RemoteTrack, pub: RemoteTrackPublication, participant: RemoteParticipant) => {
+        const mediaStreamTrack = track.mediaStreamTrack;
+        const stream =
+          typeof MediaStream !== "undefined"
+            ? mediaStreamTrack
+              ? new MediaStream([mediaStreamTrack])
+              : new MediaStream()
+            : null;
+        const evt: RemoteTrackEvent = {
+          participantId: participant.sid || participant.identity,
+          participantName: participant.name || participant.identity,
+          trackSid: pub.trackSid,
+          kind: mapTrackKind(track.kind),
+          source: mapTrackSource(pub.source),
+          muted: Boolean(pub.isMuted),
+          mediaStreamTrack,
+          stream,
+          attach: () => track.attach(),
+          detach: (el) => {
+            if (el) {
+              const detached = track.detach(el);
+              return Array.isArray(detached) ? detached : [detached];
             }
-            return undefined;
-          })
-          .catch((err) => {
-            this.emit(
-              "error",
-              err instanceof YourVoiceError
-                ? err
-                : new YourVoiceError("TOKEN_REFRESH_FAILED", String(err))
-            );
-          });
-      }
-    }, triggerInMs);
-  }
-
-  public async renewToken(newToken: string): Promise<void> {
-    if (!this.lastConnectOpts) {
-      throw new YourVoiceError("NOT_CONNECTED", "Client has no active room session");
-    }
-    this.lastConnectOpts = { ...this.lastConnectOpts, token: newToken };
-    if (this.signaling && this.connectionState === "connected") {
-      const resp = await this.signaling.request<{ expiresAt?: string }>("token.refresh", {
-        token: newToken
-      });
-      this.scheduleTokenExpiryWarning({
-        ...this.lastConnectOpts,
-        tokenExpiresAt: resp.expiresAt
-      });
-    }
-  }
-
-  private startQualityMonitor(): void {
-    if (this.qualityTimer) {
-      clearInterval(this.qualityTimer);
-      this.qualityTimer = null;
-    }
-    const intervalMs = this.options.qualityCheckIntervalMs ?? 2500;
-    if (intervalMs <= 0) return;
-
-    this.prevPacketsTotal = 0;
-    this.prevPacketsLost = 0;
-
-    this.qualityTimer = setInterval(() => {
-      if (this.connectionState !== "connected") return;
-      void this.getConnectionStats()
-        .then((snap) => {
-          const report = this.computeQualityReport(snap);
-          this.emit("connectionQuality", report);
-        })
-        .catch(() => {});
-    }, intervalMs);
-  }
-
-  private computeQualityReport(snap: ConnectionStatsSnapshot): ConnectionQualityReport {
-    const total = snap.packetsSent + snap.packetsReceived;
-    const lost = snap.packetsLost ?? 0;
-    const deltaTotal = Math.max(0, total - this.prevPacketsTotal);
-    const deltaLost = Math.max(0, lost - this.prevPacketsLost);
-    this.prevPacketsTotal = total;
-    this.prevPacketsLost = lost;
-
-    const lossRatio = deltaTotal + deltaLost > 0 ? deltaLost / (deltaTotal + deltaLost) : 0;
-    const rtt = snap.rttMs;
-
-    let quality: NetworkQualityLevel = "unknown";
-    if (total === 0 && rtt === undefined) {
-      quality = "unknown";
-    } else if (lossRatio < 0.01 && (rtt === undefined || rtt < 150)) {
-      quality = "excellent";
-    } else if (lossRatio < 0.03 && (rtt === undefined || rtt < 300)) {
-      quality = "good";
-    } else if (lossRatio < 0.08 && (rtt === undefined || rtt < 600)) {
-      quality = "poor";
-    } else {
-      quality = "bad";
-    }
-
-    return {
-      quality,
-      rttMs: rtt,
-      packetLossRatio: Number(lossRatio.toFixed(4)),
-      jitterMs: snap.jitterMs
-    };
-  }
-
-  private async createTransport(
-    direction: "send" | "recv",
-    iceServers: RTCIceServer[],
-    iceTransportPolicy?: RTCIceTransportPolicy
-  ): Promise<mediasoupClientTypes.Transport> {
-    if (!this.signaling || !this.device) {
-      throw new YourVoiceError("NOT_READY", "Signaling and Device must be initialized");
-    }
-
-    const data = await this.signaling.request<TransportCreatedResponse>(
-      "transport.create",
-      { direction }
-    );
-
-    const transportOpts: mediasoupClientTypes.TransportOptions = {
-      id: data.transportId,
-      iceParameters: data.iceParameters,
-      iceCandidates: data.iceCandidates,
-      dtlsParameters: data.dtlsParameters,
-      iceServers,
-      ...(iceTransportPolicy ? { iceTransportPolicy } : {})
-    };
-
-    const transport =
-      direction === "send"
-        ? this.device.createSendTransport(transportOpts)
-        : this.device.createRecvTransport(transportOpts);
-
-    transport.on("connect", ({ dtlsParameters }, callback, errback) => {
-      this.signaling!.request("transport.connect", {
-        transportId: transport.id,
-        dtlsParameters
-      })
-        .then(() => callback())
-        .catch((err) => errback(err));
-    });
-
-    transport.on("connectionstatechange", (state) => {
-      if (state === "failed" && !this.leaving && (this.options.autoReconnect ?? true)) {
-        void this.tryIceRestart(transport);
-      }
-    });
-
-    if (direction === "send") {
-      transport.on("produce", ({ kind, rtpParameters, appData }, callback, errback) => {
-        if (kind !== "audio") {
-          errback(new Error("Only audio tracks are supported"));
-          return;
-        }
-        this.signaling!.request<{ producerId: string }>("producer.create", {
-          transportId: transport.id,
-          kind: "audio",
-          rtpParameters,
-          appData
-        })
-          .then(({ producerId }) => callback({ id: producerId }))
-          .catch((err) => errback(err));
-      });
-    }
-
-    return transport;
-  }
-
-  private async tryIceRestart(transport: mediasoupClientTypes.Transport): Promise<void> {
-    if (!this.signaling || this.connectionState !== "connected") return;
-    try {
-      const { iceParameters } = await this.signaling.request<{
-        iceParameters: mediasoupClientTypes.IceParameters;
-      }>("transport.restartIce", { transportId: transport.id });
-      await transport.restartIce({ iceParameters });
-    } catch {
-      // If ICE restart fails, trigger signaling reconnect when available
-      if (!this.leaving) {
-        this.signaling?.close();
-        this.handleUnexpectedDisconnect("ice_restart_failed");
-      }
-    }
-  }
-
-  public async enableMicrophone(deviceId?: string): Promise<MediaStreamTrack> {
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      throw new YourVoiceError(
-        "MEDIA_UNAVAILABLE",
-        "navigator.mediaDevices.getUserMedia is not available in this environment"
-      );
-    }
-
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: deviceId
-        ? {
-            deviceId: { exact: deviceId },
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
+            return track.detach();
           }
-        : {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
-          },
-      video: false
-    });
-
-    const track = stream.getAudioTracks()[0];
-    if (!track) {
-      throw new YourVoiceError("NO_AUDIO_TRACK", "Microphone stream returned no audio track");
-    }
-
-    if (this.localTrack && this.localTrack !== track) {
-      this.localTrack.stop();
-    }
-    this.localTrack = track;
-
-    if (this.localProducer && !this.localProducer.closed) {
-      await this.localProducer.replaceTrack({ track });
-    }
-
-    return track;
-  }
-
-  public async publishAudio(track?: MediaStreamTrack): Promise<string> {
-    if (this.connectionState !== "connected" || !this.sendTransport) {
-      throw new YourVoiceError(
-        "CANNOT_PUBLISH",
-        "Must be connected with publishAudio permission before publishing"
-      );
-    }
-
-    const audioTrack = track ?? this.localTrack ?? (await this.enableMicrophone());
-    if (audioTrack.kind !== "audio") {
-      throw new YourVoiceError("AUDIO_ONLY", "YourVoice v1 supports audio tracks only");
-    }
-    this.localTrack = audioTrack;
-
-    if (this.localProducer && !this.localProducer.closed) {
-      this.wasPublishing = true;
-      return this.localProducer.id;
-    }
-
-    const producer = await this.sendTransport.produce({
-      track: audioTrack,
-      codecOptions: {
-        opusStereo: false,
-        opusDtx: true
-      }
-    });
-    this.localProducer = producer;
-    this.wasPublishing = true;
-
-    if (this.localParticipantId) {
-      const localPeer = this.participants.get(this.localParticipantId);
-      if (localPeer && !localPeer.producerIds.includes(producer.id)) {
-        localPeer.producerIds.push(producer.id);
-      }
-    }
-
-    return producer.id;
-  }
-
-  private async consumeProducer(producerId: string): Promise<void> {
-    if (!this.signaling || !this.device || !this.recvTransport) return;
-
-    const data = await this.signaling.request<ConsumerCreatedResponse>(
-      "consumer.create",
-      {
-        transportId: this.recvTransport.id,
-        producerId,
-        rtpCapabilities: this.device.rtpCapabilities
+        };
+        this.emit("trackSubscribed", evt);
       }
     );
 
-    const consumer = await this.recvTransport.consume({
-      id: data.consumerId,
-      producerId: data.producerId,
-      kind: "audio",
-      rtpParameters: data.rtpParameters
+    room.on(
+      RoomEvent.TrackUnsubscribed,
+      (track: RemoteTrack, pub: RemoteTrackPublication, participant: RemoteParticipant) => {
+        track.detach();
+        this.emit("trackUnsubscribed", {
+          participantId: participant.sid || participant.identity,
+          trackSid: pub.trackSid,
+          kind: mapTrackKind(track.kind),
+          source: mapTrackSource(pub.source)
+        });
+      }
+    );
+
+    room.on(RoomEvent.TrackMuted, (pub: TrackPublication, participant: Participant) => {
+      this.emit("trackMuted", {
+        participantId: participant.sid || participant.identity,
+        trackSid: pub.trackSid,
+        kind: mapTrackKind(pub.kind),
+        source: mapTrackSource(pub.source),
+        isLocal: participant === room.localParticipant
+      });
     });
 
-    this.consumers.set(consumer.id, {
-      consumer,
-      participantId: data.producerPeerId
+    room.on(RoomEvent.TrackUnmuted, (pub: TrackPublication, participant: Participant) => {
+      this.emit("trackUnmuted", {
+        participantId: participant.sid || participant.identity,
+        trackSid: pub.trackSid,
+        kind: mapTrackKind(pub.kind),
+        source: mapTrackSource(pub.source),
+        isLocal: participant === room.localParticipant
+      });
     });
 
-    await this.signaling.request("consumer.resume", { consumerId: consumer.id });
+    room.on(RoomEvent.LocalTrackPublished, (pub: LocalTrackPublication) => {
+      const track = pub.track;
+      if (!track) return;
+      const evt: LocalTrackEvent = {
+        trackSid: pub.trackSid,
+        kind: mapTrackKind(pub.kind),
+        source: mapTrackSource(pub.source),
+        muted: Boolean(pub.isMuted),
+        mediaStreamTrack: track.mediaStreamTrack,
+        attach: () => track.attach(),
+        detach: (el) => {
+          if (el) {
+            const detached = track.detach(el);
+            return Array.isArray(detached) ? detached : [detached];
+          }
+          return track.detach();
+        }
+      };
+      this.emit("localTrackPublished", evt);
+    });
 
-    const stream = new MediaStream([consumer.track]);
-    this.remoteStreams.set(data.producerPeerId, stream);
+    room.on(RoomEvent.LocalTrackUnpublished, (pub: LocalTrackPublication) => {
+      this.emit("localTrackUnpublished", {
+        trackSid: pub.trackSid,
+        kind: mapTrackKind(pub.kind),
+        source: mapTrackSource(pub.source)
+      });
+    });
 
-    const peer = this.participants.get(data.producerPeerId);
-    if (peer && !peer.producerIds.includes(data.producerId)) {
-      peer.producerIds.push(data.producerId);
+    room.on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
+      const mapped: SpeakerInfo[] = speakers.map((s) => ({
+        participantId: s.sid || s.identity,
+        identity: s.identity,
+        displayName: s.name || s.identity,
+        audioLevel: typeof s.audioLevel === "number" ? s.audioLevel : 0,
+        isLocal: s === room.localParticipant
+      }));
+      this.emit("activeSpeakersChanged", mapped);
+    });
+
+    room.on(
+      RoomEvent.ConnectionQualityChanged,
+      (quality: ConnectionQuality, participant: Participant) => {
+        this.emit("connectionQualityChanged", {
+          participantId: participant.sid || participant.identity,
+          isLocal: participant === room.localParticipant,
+          quality: mapQuality(quality)
+        });
+      }
+    );
+
+    room.on(RoomEvent.MediaDevicesError, (err: Error) => {
+      const wrapped = new YourVideoError(
+        "MEDIA_DEVICE_ERROR",
+        err.message || "Media device error",
+        err
+      );
+      this.emit("mediaDevicesError", wrapped);
+      this.emit("error", wrapped);
+    });
+  }
+
+  private requireRoom(): Room {
+    if (!this.room) {
+      throw new YourVideoError("NOT_CONNECTED", "Not connected to a YourVideo room");
     }
+    return this.room;
+  }
 
-    this.emit("trackSubscribed", {
-      participantId: data.producerPeerId,
-      externalUserId: peer?.externalUserId,
-      displayName: peer?.displayName,
-      consumerId: consumer.id,
-      producerId: data.producerId,
-      track: consumer.track,
-      stream
-    });
+  // --- Audio controls ---
+
+  public async setMicrophoneEnabled(enabled: boolean, deviceId?: string): Promise<void> {
+    const room = this.requireRoom();
+    try {
+      await room.localParticipant.setMicrophoneEnabled(
+        enabled,
+        deviceId ? { deviceId } : undefined
+      );
+    } catch (err) {
+      throw new YourVideoError(
+        "MICROPHONE_ERROR",
+        err instanceof Error ? err.message : "Failed to update microphone state",
+        err
+      );
+    }
+  }
+
+  public async enableMicrophone(deviceId?: string): Promise<void> {
+    await this.setMicrophoneEnabled(true, deviceId);
+  }
+
+  public async disableMicrophone(): Promise<void> {
+    await this.setMicrophoneEnabled(false);
   }
 
   public async mute(): Promise<void> {
-    this.localMuted = true;
-    if (this.localProducer && !this.localProducer.closed) {
-      this.localProducer.pause();
-    }
-    if (this.localTrack) {
-      this.localTrack.enabled = false;
-    }
-    if (this.signaling && this.connectionState === "connected") {
-      await this.signaling.request("participant.muted", {
-        ...(this.localProducer ? { producerId: this.localProducer.id } : {})
-      });
-    }
-    if (this.localParticipantId) {
-      const p = this.participants.get(this.localParticipantId);
-      if (p) p.muted = true;
-      this.emit("participantMuted", { participantId: this.localParticipantId });
-    }
+    await this.disableMicrophone();
   }
 
   public async unmute(): Promise<void> {
-    this.localMuted = false;
-    if (this.localProducer && !this.localProducer.closed) {
-      this.localProducer.resume();
-    }
-    if (this.localTrack) {
-      this.localTrack.enabled = true;
-    }
-    if (this.signaling && this.connectionState === "connected") {
-      await this.signaling.request("participant.unmuted", {
-        ...(this.localProducer ? { producerId: this.localProducer.id } : {})
-      });
-    }
-    if (this.localParticipantId) {
-      const p = this.participants.get(this.localParticipantId);
-      if (p) p.muted = false;
-      this.emit("participantUnmuted", { participantId: this.localParticipantId });
-    }
+    await this.enableMicrophone();
   }
 
-  public async leave(): Promise<void> {
-    this.leaving = true;
-    this.wasPublishing = false;
-    this.localMuted = false;
-    this.stopTimers();
+  // --- Video controls ---
+
+  public async setCameraEnabled(enabled: boolean, deviceId?: string): Promise<void> {
+    const room = this.requireRoom();
     try {
-      if (this.signaling && this.connectionState === "connected") {
-        await this.signaling.request("room.leave", { reason: "client_leave" });
-      }
-    } catch {
-      // Ignore signaling errors while tearing down
-    } finally {
-      this.cleanupMedia(true);
-      this.signaling?.close();
-      this.signaling = null;
-      this.setConnectionState("disconnected");
+      await room.localParticipant.setCameraEnabled(
+        enabled,
+        deviceId ? { deviceId } : undefined
+      );
+    } catch (err) {
+      throw new YourVideoError(
+        "CAMERA_ERROR",
+        err instanceof Error ? err.message : "Failed to update camera state",
+        err
+      );
     }
   }
 
-  public async getConnectionStats(): Promise<ConnectionStatsSnapshot> {
-    let bytesSent = 0;
-    let packetsSent = 0;
-    let bytesReceived = 0;
-    let packetsReceived = 0;
-    let packetsLost = 0;
-    let rttMs: number | undefined;
-    let jitterMs: number | undefined;
+  public async enableCamera(deviceId?: string): Promise<void> {
+    await this.setCameraEnabled(true, deviceId);
+  }
 
-    if (this.sendTransport) {
-      const stats = await this.sendTransport.getStats();
-      stats.forEach((report: Record<string, unknown>) => {
-        if (report.type === "outbound-rtp" && report.kind === "audio") {
-          bytesSent += Number(report.bytesSent ?? 0);
-          packetsSent += Number(report.packetsSent ?? 0);
-        } else if (
-          report.type === "candidate-pair" &&
-          (report.nominated || report.state === "succeeded") &&
-          typeof report.currentRoundTripTime === "number"
-        ) {
-          rttMs = Math.round(report.currentRoundTripTime * 1000);
-        }
-      });
+  public async disableCamera(): Promise<void> {
+    await this.setCameraEnabled(false);
+  }
+
+  // --- Screen sharing ---
+
+  public async setScreenShareEnabled(enabled: boolean, audio = false): Promise<void> {
+    const room = this.requireRoom();
+    try {
+      await room.localParticipant.setScreenShareEnabled(enabled, { audio });
+    } catch (err) {
+      throw new YourVideoError(
+        "SCREEN_SHARE_ERROR",
+        err instanceof Error ? err.message : "Failed to update screen sharing state",
+        err
+      );
     }
+  }
 
-    if (this.recvTransport) {
-      const stats = await this.recvTransport.getStats();
-      stats.forEach((report: Record<string, unknown>) => {
-        if (report.type === "inbound-rtp" && report.kind === "audio") {
-          bytesReceived += Number(report.bytesReceived ?? 0);
-          packetsReceived += Number(report.packetsReceived ?? 0);
-          packetsLost += Number(report.packetsLost ?? 0);
-          if (typeof report.jitter === "number") {
-            jitterMs = Number((report.jitter * 1000).toFixed(2));
-          }
-        }
-      });
+  public async enableScreenShare(audio = false): Promise<void> {
+    await this.setScreenShareEnabled(true, audio);
+  }
+
+  public async disableScreenShare(): Promise<void> {
+    await this.setScreenShareEnabled(false);
+  }
+
+  // --- Device management ---
+
+  public async listDevices(): Promise<MediaDeviceList> {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) {
+      return { audioInputs: [], videoInputs: [], audioOutputs: [] };
     }
-
+    const devices = await navigator.mediaDevices.enumerateDevices();
     return {
-      sendIceState: this.sendTransport?.connectionState,
-      recvIceState: this.recvTransport?.connectionState,
-      bytesSent,
-      bytesReceived,
-      packetsSent,
-      packetsReceived,
-      packetsLost,
-      rttMs,
-      jitterMs
+      audioInputs: devices.filter((d) => d.kind === "audioinput"),
+      videoInputs: devices.filter((d) => d.kind === "videoinput"),
+      audioOutputs: devices.filter((d) => d.kind === "audiooutput")
     };
   }
 
-  private handleServerEvent(type: string, payload: Record<string, unknown>): void {
-    switch (type) {
-      case "participant.joined": {
-        const participantId = String(payload.participantId);
-        const info: ParticipantInfo = {
-          participantId,
-          externalUserId: String(payload.externalUserId ?? participantId),
-          displayName: String(payload.displayName ?? "Participant"),
-          muted: Boolean(payload.muted),
-          isLocal: false,
-          producerIds: []
-        };
-        this.participants.set(participantId, info);
-        this.emit("participantJoined", info);
-        return;
-      }
-
-      case "participant.left": {
-        const participantId = String(payload.participantId);
-        this.participants.delete(participantId);
-        this.remoteStreams.delete(participantId);
-        for (const [cid, entry] of this.consumers.entries()) {
-          if (entry.participantId === participantId) {
-            if (!entry.consumer.closed) entry.consumer.close();
-            this.consumers.delete(cid);
-            this.emit("trackUnsubscribed", { participantId, consumerId: cid });
-          }
-        }
-        this.emit("participantLeft", {
-          participantId,
-          reason: payload.reason ? String(payload.reason) : undefined
-        });
-        return;
-      }
-
-      case "producer.created": {
-        const producerId = String(payload.producerId);
-        const participantId = String(payload.participantId);
-        if (participantId !== this.localParticipantId && this.permissions?.subscribeAudio) {
-          void this.consumeProducer(producerId).catch((err) => {
-            this.emit(
-              "error",
-              err instanceof YourVoiceError
-                ? err
-                : new YourVoiceError("CONSUME_FAILED", String(err))
-            );
-          });
-        }
-        return;
-      }
-
-      case "participant.muted": {
-        const participantId = String(payload.participantId);
-        const p = this.participants.get(participantId);
-        if (p) p.muted = true;
-        this.emit("participantMuted", { participantId });
-        return;
-      }
-
-      case "participant.unmuted": {
-        const participantId = String(payload.participantId);
-        const p = this.participants.get(participantId);
-        if (p) p.muted = false;
-        this.emit("participantUnmuted", { participantId });
-        return;
-      }
-
-      case "activeSpeaker": {
-        const speakers = Array.isArray(payload.speakers)
-          ? (payload.speakers as SpeakerVolumeInfo[])
-          : [];
-        this.emit("activeSpeaker", { speakers });
-        return;
-      }
-
-      case "volumeIndicator": {
-        const speakers = Array.isArray(payload.speakers)
-          ? (payload.speakers as SpeakerVolumeInfo[])
-          : [];
-        this.emit("volumeIndicator", { speakers });
-        return;
-      }
-
-      case "room.closed": {
-        const roomId = String(payload.roomId ?? this.roomId ?? "");
-        const reason = String(payload.reason ?? "room_closed");
-        this.leaving = true;
-        this.wasPublishing = false;
-        this.stopTimers();
-        this.cleanupMedia(true);
-        this.signaling?.close();
-        this.signaling = null;
-        this.setConnectionState("disconnected");
-        this.emit("roomClosed", { roomId, reason });
-        return;
-      }
-
-      case "error": {
-        this.emit(
-          "error",
-          new YourVoiceError(
-            String(payload.code ?? "SERVER_ERROR"),
-            String(payload.message ?? "Server signaling error"),
-            payload.details
-          )
-        );
-        return;
-      }
-    }
+  public async switchDevice(
+    kind: "audioinput" | "videoinput" | "audiooutput",
+    deviceId: string
+  ): Promise<boolean> {
+    const room = this.requireRoom();
+    return await room.switchActiveDevice(kind, deviceId);
   }
 
-  private stopTimers(): void {
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+  // --- Stats & lifecycle ---
+
+  public async getConnectionStats(): Promise<ConnectionStatsSnapshot> {
+    const room = this.room;
+    if (!room) {
+      return {
+        connectionState: this.connectionState,
+        connectionQuality: "unknown",
+        participantCount: 0,
+        bytesSent: 0,
+        bytesReceived: 0,
+        packetsSent: 0,
+        packetsReceived: 0,
+        packetsLost: 0
+      };
     }
-    if (this.tokenExpiryTimer) {
-      clearTimeout(this.tokenExpiryTimer);
-      this.tokenExpiryTimer = null;
-    }
-    if (this.qualityTimer) {
-      clearInterval(this.qualityTimer);
-      this.qualityTimer = null;
-    }
+
+    return {
+      connectionState: this.connectionState,
+      connectionQuality: this.getConnectionQuality(),
+      participantCount: 1 + room.remoteParticipants.size,
+      bytesSent: 0,
+      bytesReceived: 0,
+      packetsSent: 0,
+      packetsReceived: 0,
+      packetsLost: 0
+    };
   }
 
-  private cleanupMedia(stopLocalTrack: boolean): void {
-    for (const { consumer } of this.consumers.values()) {
-      if (!consumer.closed) consumer.close();
+  public async leave(): Promise<void> {
+    const room = this.room;
+    this.room = null;
+    this.activeRoomId = undefined;
+    if (room) {
+      try {
+        await room.disconnect();
+      } catch {
+        // Ignore errors during teardown
+      }
     }
-    this.consumers.clear();
-    this.remoteStreams.clear();
-
-    if (this.localProducer && !this.localProducer.closed) {
-      this.localProducer.close();
-    }
-    this.localProducer = null;
-
-    if (stopLocalTrack && this.localTrack) {
-      this.localTrack.stop();
-      this.localTrack = null;
-    }
-
-    if (this.sendTransport && !this.sendTransport.closed) {
-      this.sendTransport.close();
-    }
-    this.sendTransport = null;
-
-    if (this.recvTransport && !this.recvTransport.closed) {
-      this.recvTransport.close();
-    }
-    this.recvTransport = null;
-
-    this.device = null;
-    this.participants.clear();
-    this.localParticipantId = null;
-    this.permissions = null;
-    if (stopLocalTrack) {
-      this.roomId = null;
-    }
+    this.setState("disconnected");
   }
 }

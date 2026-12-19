@@ -1,5 +1,5 @@
 {
-  "name": "@yourvoice/playground",
+  "name": "@yourvideo/playground",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -10,7 +10,8 @@
     "preview": "vite preview --host 127.0.0.1 --port 5173"
   },
   "dependencies": {
-    "@yourvoice/client-sdk": "file:../sdk",
+    "@yourvideo/client-sdk": "file:../sdk",
+    "livekit-client": "^2.26.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

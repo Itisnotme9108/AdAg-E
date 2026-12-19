@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
 $RootDir = (Resolve-Path "$PSScriptRoot\..\..").Path
 $InfraDir = Join-Path $RootDir ".local-infra"
@@ -26,7 +26,7 @@ Get-Content $EnvFile | ForEach-Object {
     }
 }
 
-Write-Host "==> Starting PostgreSQL 16..."
+Write-Host "==> Starting PostgreSQL 16 (yourvideo)..."
 $PgCtl = Join-Path $PgBinDir "bin\pg_ctl.exe"
 $PgLog = Join-Path $LogsDir "postgres.log"
 & $PgCtl -D $PgDataDir -l $PgLog -o "-p 5432 -h 127.0.0.1" status 2>$null
@@ -63,27 +63,7 @@ $ControlProc = Start-Process -FilePath $VenvPython `
     -WindowStyle Hidden -PassThru
 Set-Content -Path (Join-Path $PidsDir "control-plane.pid") -Value $ControlProc.Id
 
-Write-Host "==> Starting Media Plane (mediasoup + WS on :3001)..."
-$MediaDir = Join-Path $RootDir "media-plane"
-$MediaProc = Start-Process -FilePath "node" `
-    -ArgumentList "dist/index.js" `
-    -WorkingDirectory $MediaDir `
-    -RedirectStandardOutput (Join-Path $LogsDir "media-plane.log") `
-    -RedirectStandardError (Join-Path $LogsDir "media-plane.err.log") `
-    -WindowStyle Hidden -PassThru
-Set-Content -Path (Join-Path $PidsDir "media-plane.pid") -Value $MediaProc.Id
-
-Write-Host "==> Starting AI Runtime (FastAPI on :8010)..."
-$AiDir = Join-Path $RootDir "ai-runtime"
-$AiProc = Start-Process -FilePath $VenvPython `
-    -ArgumentList "-m uvicorn app.main:app --host 127.0.0.1 --port 8010" `
-    -WorkingDirectory $AiDir `
-    -RedirectStandardOutput (Join-Path $LogsDir "ai-runtime.log") `
-    -RedirectStandardError (Join-Path $LogsDir "ai-runtime.err.log") `
-    -WindowStyle Hidden -PassThru
-Set-Content -Path (Join-Path $PidsDir "ai-runtime.pid") -Value $AiProc.Id
-
-Write-Host "==> Starting React Playground (Vite on :5173)..."
+Write-Host "==> Starting React Developer Playground (Vite on :5173)..."
 $PlaygroundDir = Join-Path $RootDir "playground"
 $PlayProc = Start-Process -FilePath "npm.cmd" `
     -ArgumentList "run dev -- --host 127.0.0.1 --port 5173" `
@@ -93,9 +73,18 @@ $PlayProc = Start-Process -FilePath "npm.cmd" `
     -WindowStyle Hidden -PassThru
 Set-Content -Path (Join-Path $PidsDir "playground.pid") -Value $PlayProc.Id
 
+Write-Host "==> Starting Developer Console Frontend (Vite on :5174)..."
+$FrontendDir = Join-Path $RootDir "frontend"
+$FeProc = Start-Process -FilePath "npm.cmd" `
+    -ArgumentList "run dev -- --host localhost --port 5174" `
+    -WorkingDirectory $FrontendDir `
+    -RedirectStandardOutput (Join-Path $LogsDir "frontend.log") `
+    -RedirectStandardError (Join-Path $LogsDir "frontend.err.log") `
+    -WindowStyle Hidden -PassThru
+Set-Content -Path (Join-Path $PidsDir "frontend.pid") -Value $FeProc.Id
+
 Write-Host ""
-Write-Host "YourVoice services started:"
+Write-Host "YourVideo services started (media powered by LiveKit Cloud — no local mediasoup/coturn needed):"
 Write-Host "  Control API:  http://127.0.0.1:8000/docs"
-Write-Host "  Media WS:     ws://127.0.0.1:3001/ws"
-Write-Host "  AI Runtime:   http://127.0.0.1:8010/health"
 Write-Host "  Playground:   http://127.0.0.1:5173"
+Write-Host "  Console UI:   http://localhost:5174"

@@ -2,15 +2,21 @@ from __future__ import annotations
 
 import csv
 import io
-import uuid
+import json
+import time
 
 from fastapi.testclient import TestClient
 
+from app.adapters.livekit import MockMediaProvider
 from app.config import get_settings
+from app.db import SessionLocal
+from app.models import Participant, Room
 from tests.conftest import register_user
 
 
-def test_billing_plans_quotas_credits_and_invoice_export(client: TestClient) -> None:
+def test_billing_plans_quotas_credits_and_invoice_export(
+    client: TestClient, mock_provider: MockMediaProvider
+) -> None:
     token_a, _ = register_user(client)
     headers_a = {"Authorization": f"Bearer {token_a}"}
     proj_a = client.post("/v1/projects", headers=headers_a, json={"name": "Billing Proj"}).json()
@@ -26,23 +32,22 @@ def test_billing_plans_quotas_credits_and_invoice_export(client: TestClient) -> 
     headers_b = {"Authorization": f"Bearer {token_b}"}
     proj_b = client.post("/v1/projects", headers=headers_b, json={"name": "Other Proj"}).json()
 
-    # List available billing plans
     plans = client.get("/v1/billing/plans", headers=api_a).json()
-    slugs = {p["slug"] for p in plans}
-    assert {"free", "pro", "enterprise"}.issubset(slugs)
+    assert {"free", "pro", "enterprise"}.issubset({p["slug"] for p in plans})
 
-    # New project auto-provisioned on 'free' plan with welcome credits
     overview = client.get(f"/v1/projects/{project_id}/billing", headers=api_a).json()
     assert overview["subscription"]["plan_slug"] == "free"
     assert overview["subscription"]["credit_balance_cents"] == 10000
 
     # Free plan rejects room with max_participants > 50 with HTTP 402
-    too_large = client.post(
-        "/v1/rooms",
-        headers=api_a,
-        json={"external_name": "big-room", "max_participants": 80},
+    assert (
+        client.post(
+            "/v1/rooms",
+            headers=api_a,
+            json={"external_name": "big-room", "max_participants": 80},
+        ).status_code
+        == 402
     )
-    assert too_large.status_code == 402
 
     # Upgrade to 'pro' allows max_participants=80
     up = client.post(
@@ -61,46 +66,46 @@ def test_billing_plans_quotas_credits_and_invoice_export(client: TestClient) -> 
     assert room.status_code == 201, room.text
     room_id = room.json()["id"]
 
-    # Join participant, record RTC usage (90s -> 2 billable minutes @ 1c = 2c)
     join = client.post(
         f"/v1/rooms/{room_id}/join",
         headers=api_a,
         json={"participant_id": "bill_user", "display_name": "Bill User"},
     ).json()
-    settings = get_settings()
-    internal_headers = {"X-Internal-Secret": settings.internal_api_secret}
-    verify = client.post(
-        "/internal/v1/tokens/verify",
-        headers=internal_headers,
-        json={"token": join["token"], "room_id": room_id},
-    ).json()
-    conn_id = str(uuid.uuid4())
-    client.post(
-        "/internal/v1/sessions/events",
-        headers=internal_headers,
-        json={
+
+    import uuid
+
+    with SessionLocal() as db:
+        prov_room = db.get(Room, uuid.UUID(room_id)).provider_room_name
+        prov_id = db.get(Participant, uuid.UUID(join["participant_uuid"])).provider_participant_id
+
+    def _send_wh(payload: dict) -> None:
+        raw = json.dumps(payload)
+        sig = mock_provider.sign_mock_webhook(raw)
+        resp = client.post(
+            "/v1/webhooks/livekit",
+            content=raw,
+            headers={"Authorization": f"Bearer {sig}", "Content-Type": "application/json"},
+        )
+        assert resp.status_code == 200, resp.text
+
+    now_ts = int(time.time())
+    _send_wh(
+        {
             "event": "participant_joined",
-            "project_id": project_id,
-            "room_id": room_id,
-            "participant_id": join["participant_uuid"],
-            "session_id": verify["session_id"],
-            "connection_id": conn_id,
-        },
+            "id": f"ev_j_{uuid.uuid4().hex[:8]}",
+            "createdAt": now_ts - 90,
+            "room": {"sid": "RM_bill", "name": prov_room},
+            "participant": {"sid": "PA_bill", "identity": prov_id, "name": "Bill User"},
+        }
     )
-    client.post(
-        "/internal/v1/sessions/events",
-        headers=internal_headers,
-        json={
+    _send_wh(
+        {
             "event": "participant_left",
-            "project_id": project_id,
-            "room_id": room_id,
-            "participant_id": join["participant_uuid"],
-            "session_id": verify["session_id"],
-            "connection_id": conn_id,
-            "duration_seconds": 90,
-            "audio_bytes_sent": 2048,
-            "audio_bytes_received": 4096,
-        },
+            "id": f"ev_l_{uuid.uuid4().hex[:8]}",
+            "createdAt": now_ts,
+            "room": {"sid": "RM_bill", "name": prov_room},
+            "participant": {"sid": "PA_bill", "identity": prov_id},
+        }
     )
 
     # Start AI agent & report 65s telemetry (2 billable mins @ 4c/min on pro = 8c)
@@ -111,6 +116,7 @@ def test_billing_plans_quotas_credits_and_invoice_export(client: TestClient) -> 
     )
     assert ag.status_code == 201, ag.text
     agent_id = ag.json()["id"]
+    internal_headers = {"X-Internal-Secret": get_settings().internal_api_secret}
     client.post(
         f"/internal/v1/agents/{agent_id}/telemetry",
         headers=internal_headers,
@@ -119,10 +125,9 @@ def test_billing_plans_quotas_credits_and_invoice_export(client: TestClient) -> 
     client.post("/v1/agents/stop", headers=api_a, json={"agent_id": agent_id})
 
     overview_after = client.get(f"/v1/projects/{project_id}/billing", headers=api_a).json()
-    # 10000 - 2 (audio) - 8 (ai) = 9990
+    # 10000 - 2 (rtc 90s -> 2 min @ 1c) - 8 (ai 65s -> 2 min @ 4c) = 9990
     assert overview_after["subscription"]["credit_balance_cents"] == 9990
 
-    # Invoice-ready exports (JSON + CSV)
     inv_json = client.get(
         f"/v1/projects/{project_id}/usage/export?format=json", headers=api_a
     )
@@ -138,13 +143,12 @@ def test_billing_plans_quotas_credits_and_invoice_export(client: TestClient) -> 
     )
     assert inv_csv.status_code == 200
     assert "text/csv" in inv_csv.headers["content-type"]
-    rows = list(csv.DictReader(io.StringIO(inv_csv.text)))
-    assert len(rows) == 2
+    assert len(list(csv.DictReader(io.StringIO(inv_csv.text)))) == 2
 
-    # Tenant isolation on billing endpoints
+    # Tenant isolation
     assert client.get(f"/v1/projects/{proj_b['id']}/billing", headers=api_a).status_code in (403, 404)
 
-    # Idempotent credit exhaustion (reduce balance to 0) -> 402 on create, join, agent start
+    # Idempotent credit exhaustion -> 402 on create, join, agent start
     deduct = client.post(
         f"/v1/projects/{project_id}/billing/credits",
         headers=api_a,
@@ -157,7 +161,6 @@ def test_billing_plans_quotas_credits_and_invoice_export(client: TestClient) -> 
     assert deduct.status_code == 200
     assert deduct.json()["balance_after_cents"] == 0
 
-    # Repeating with same reference_id is idempotent
     deduct_dup = client.post(
         f"/v1/projects/{project_id}/billing/credits",
         headers=api_a,
@@ -188,11 +191,10 @@ def test_billing_plans_quotas_credits_and_invoice_export(client: TestClient) -> 
         == 402
     )
 
-    # Top up credits restores access
     topup = client.post(
         f"/v1/projects/{project_id}/billing/credits",
         headers=api_a,
-        json={"amount_cents": 500, "description": "Stripe top-up"},
+        json={"amount_cents": 500, "description": "Top-up"},
     )
     assert topup.status_code == 200
     assert topup.json()["balance_after_cents"] == 500

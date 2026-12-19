@@ -16,20 +16,23 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db import Base
+from app.db import Base, GUID
 
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def default_media_config() -> dict[str, bool]:
+    return {"audio": True, "video": True, "screen_share": True}
+
+
 class User(Base):
     __tablename__ = "users"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -45,9 +48,9 @@ class User(Base):
 class Project(Base):
     __tablename__ = "projects"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     owner_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     app_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
@@ -68,9 +71,9 @@ class Project(Base):
 class ProjectApiKey(Base):
     __tablename__ = "project_api_keys"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     key_prefix: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
@@ -92,13 +95,20 @@ class Room(Base):
         CheckConstraint("status IN ('active', 'closed', 'expired', 'failed')", name="ck_rooms_status"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     external_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    provider_name: Mapped[str] = mapped_column(String(32), nullable=False, default="livekit")
+    provider_room_name: Mapped[str | None] = mapped_column(
+        String(160), unique=True, nullable=True, index=True
+    )
     max_participants: Mapped[int] = mapped_column(Integer, nullable=False, default=16)
-    audio_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    audio_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    media_config: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=default_media_config
+    )
     default_permissions: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
@@ -125,20 +135,26 @@ class Participant(Base):
             "external_user_id",
             unique=True,
             postgresql_where=text("status IN ('invited', 'joined')"),
+            sqlite_where=text("status IN ('invited', 'joined')"),
         ),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     room_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
     )
     external_user_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    provider_participant_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, index=True
+    )
+    provider_sid: Mapped[str | None] = mapped_column(String(128), nullable=True)
     display_name: Mapped[str] = mapped_column(String(128), nullable=False)
     participant_type: Mapped[str] = mapped_column(String(32), nullable=False, default="human")
     permissions: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    published_media_types: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="invited")
     joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -158,15 +174,16 @@ class RoomSession(Base):
             "room_id",
             unique=True,
             postgresql_where=text("status = 'active'"),
+            sqlite_where=text("status = 'active'"),
         ),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     room_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
     )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
     peak_participants: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -182,58 +199,24 @@ class AccessToken(Base):
         Index("ix_access_tokens_room_participant", "room_id", "participant_id"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     room_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
     )
     participant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("participants.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("participants.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    provider_name: Mapped[str] = mapped_column(String(32), nullable=False, default="livekit")
+    provider_identity: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     jti: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
     permissions: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
-
-
-class UsageRecord(Base):
-    __tablename__ = "usage_records"
-    __table_args__ = (
-        Index("ix_usage_records_project_recorded", "project_id", "recorded_at"),
-        Index("ix_usage_records_session_id", "session_id"),
-        Index("ix_usage_records_participant_id", "participant_id"),
-        Index("ix_usage_records_room_participant", "room_id", "participant_id"),
-        CheckConstraint(
-            "duration_seconds >= 0 AND audio_bytes_sent >= 0 AND audio_bytes_received >= 0",
-            name="ck_usage_records_nonneg",
-        ),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    room_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    session_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("room_sessions.id", ondelete="SET NULL"), nullable=True
-    )
-    participant_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("participants.id", ondelete="SET NULL"), nullable=True
-    )
-    media_session_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("media_sessions.id", ondelete="SET NULL"), nullable=True, unique=True
-    )
-    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    audio_bytes_sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    audio_bytes_received: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    billing_unit: Mapped[str] = mapped_column(String(32), nullable=False, default="participant_seconds")
-    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
 class MediaSession(Base):
@@ -251,19 +234,26 @@ class MediaSession(Base):
         ),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     room_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
     )
     participant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("participants.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("participants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     session_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("room_sessions.id", ondelete="SET NULL"), nullable=True, index=True
+        GUID(), ForeignKey("room_sessions.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    provider_name: Mapped[str] = mapped_column(String(32), nullable=False, default="livekit")
+    provider_room_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    provider_participant_sid: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, index=True
+    )
+    published_media_types: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    reconcile_status: Mapped[str] = mapped_column(String(32), nullable=False, default="synced")
     connection_id: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
     worker_pid: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ice_state: Mapped[str] = mapped_column(String(32), nullable=False, default="new")
@@ -277,15 +267,55 @@ class MediaSession(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class UsageRecord(Base):
+    __tablename__ = "usage_records"
+    __table_args__ = (
+        Index("ix_usage_records_project_recorded", "project_id", "recorded_at"),
+        Index("ix_usage_records_session_id", "session_id"),
+        Index("ix_usage_records_participant_id", "participant_id"),
+        Index("ix_usage_records_room_participant", "room_id", "participant_id"),
+        CheckConstraint(
+            "duration_seconds >= 0 AND audio_bytes_sent >= 0 AND audio_bytes_received >= 0",
+            name="ck_usage_records_nonneg",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    room_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    session_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("room_sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    participant_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("participants.id", ondelete="SET NULL"), nullable=True
+    )
+    media_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("media_sessions.id", ondelete="SET NULL"), nullable=True, unique=True
+    )
+    provider_name: Mapped[str] = mapped_column(String(32), nullable=False, default="livekit")
+    provider_room_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    provider_participant_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    published_media_types: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    audio_bytes_sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    audio_bytes_received: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    billing_unit: Mapped[str] = mapped_column(String(32), nullable=False, default="participant_seconds")
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
     __table_args__ = (
         Index("ix_audit_logs_project_created", "project_id", "created_at"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
+        GUID(), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
     )
     actor_type: Mapped[str] = mapped_column(String(32), nullable=False)
     actor_id: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -304,12 +334,12 @@ class RoomBan(Base):
         Index("ix_room_bans_expires_at", "expires_at"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     room_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
     )
     external_user_id: Mapped[str] = mapped_column(String(128), nullable=False)
     reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -326,9 +356,9 @@ class WebhookEndpoint(Base):
         CheckConstraint("status IN ('active', 'disabled')", name="ck_webhook_endpoints_status"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     url: Mapped[str] = mapped_column(String(512), nullable=False)
     signing_secret: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -353,12 +383,12 @@ class WebhookDelivery(Base):
         CheckConstraint("attempt_count >= 0", name="ck_webhook_deliveries_attempts_nonneg"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     endpoint_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("webhook_endpoints.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("webhook_endpoints.id", ondelete="CASCADE"), nullable=False, index=True
     )
     event_id: Mapped[str] = mapped_column(String(64), nullable=False)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -370,6 +400,32 @@ class WebhookDelivery(Base):
     last_error: Mapped[str | None] = mapped_column(String(512), nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ProviderWebhookEvent(Base):
+    """Idempotency ledger for incoming LiveKit / provider webhooks."""
+
+    __tablename__ = "provider_webhook_events"
+    __table_args__ = (
+        UniqueConstraint("provider_name", "provider_event_id", name="uq_provider_webhook_event"),
+        CheckConstraint(
+            "status IN ('processed', 'ignored', 'failed')",
+            name="ck_provider_webhook_events_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    provider_name: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_event_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    provider_room_name: Mapped[str | None] = mapped_column(String(160), nullable=True, index=True)
+    room_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("rooms.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="processed")
+    error_message: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AgentSession(Base):
@@ -387,15 +443,15 @@ class AgentSession(Base):
         ),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     room_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
     )
     participant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("participants.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("participants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="starting")
     config: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
@@ -417,15 +473,15 @@ class AgentTranscript(Base):
         Index("ix_agent_transcripts_session_created", "agent_session_id", "created_at"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     room_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, index=True
     )
     agent_session_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False, index=True
     )
     speaker_type: Mapped[str] = mapped_column(String(32), nullable=False)
     speaker_id: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -449,7 +505,7 @@ class BillingPlan(Base):
         ),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     slug: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     max_concurrent_rooms: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
@@ -472,12 +528,12 @@ class ProjectSubscription(Base):
         ),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
     )
     plan_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("billing_plans.id", ondelete="RESTRICT"), nullable=False
+        GUID(), ForeignKey("billing_plans.id", ondelete="RESTRICT"), nullable=False
     )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
     credit_balance_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=10000)
@@ -500,9 +556,9 @@ class CreditLedgerEntry(Base):
         ),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        GUID(), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
     entry_type: Mapped[str] = mapped_column(String(32), nullable=False)
     amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)

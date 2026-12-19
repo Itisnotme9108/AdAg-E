@@ -71,7 +71,7 @@ export function SessionsPage() {
         <EmptyState
           icon={<ListChecks className="h-5 w-5" />}
           title="No room sessions recorded"
-          description="Room sessions begin automatically when the first participant connects over media signaling."
+          description="Room sessions begin automatically when the first participant connects via LiveKit."
         />
       ) : (
         <Card className="overflow-hidden">

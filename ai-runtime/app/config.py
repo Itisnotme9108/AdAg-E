@@ -14,14 +14,17 @@ class AIRuntimeSettings(BaseSettings):
         extra="ignore",
     )
 
-    yourvoice_env: str = "development"
+    yourvideo_env: str = "development"
     log_level: str = "INFO"
 
     ai_runtime_host: str = "127.0.0.1"
     ai_runtime_port: int = 8010
     control_internal_url: str = "http://127.0.0.1:8000"
-    media_internal_url: str = "http://127.0.0.1:3001"
-    internal_api_secret: str = "dev-internal-control-media-secret-change-me"
+    # Legacy PlainTransport bridge URL retained only for backward-compatibility tests.
+    # LiveKit-native AI participants connect directly via token + LIVEKIT_URL.
+    media_internal_url: str = ""
+    livekit_url: str = ""
+    internal_api_secret: str = "dev-yourvideo-internal-api-secret-change-me-32b"
     rtp_bind_ip: str = "127.0.0.1"
 
     ai_provider_mode: str = "live"  # "live" or "mock"

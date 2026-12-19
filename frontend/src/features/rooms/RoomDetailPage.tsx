@@ -203,7 +203,9 @@ export function RoomDetailPage() {
   const demoUrl = mintedJoin
     ? `${window.location.origin}/demo?roomId=${encodeURIComponent(
         mintedJoin.room_id
-      )}&token=${encodeURIComponent(mintedJoin.token)}`
+      )}&url=${encodeURIComponent(mintedJoin.provider_url)}&token=${encodeURIComponent(
+        mintedJoin.token
+      )}`
     : "";
 
   const handleJoinSubmit = (e: FormEvent) => {
@@ -219,7 +221,7 @@ export function RoomDetailPage() {
     <div>
       <PageHeader
         title={room.external_name || `Room ${room.id.slice(0, 8)}`}
-        description={`Room ID: ${room.id} · Audio-Only Opus SFU`}
+        description={`Room ID: ${room.id} · Provider: ${room.provider}`}
         actions={
           <div className="flex items-center gap-2">
             <Button size="sm" variant="secondary" onClick={refreshAll}>
@@ -345,8 +347,9 @@ export function RoomDetailPage() {
                         state: {
                           roomId: mintedJoin.room_id,
                           token: mintedJoin.token,
-                          signalingUrl: mintedJoin.signaling_url,
-                          iceServers: mintedJoin.ice_servers
+                          providerUrl: mintedJoin.provider_url,
+                          provider: mintedJoin.provider,
+                          simulated: mintedJoin.simulated
                         }
                       })
                     }

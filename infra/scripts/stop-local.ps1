@@ -6,7 +6,7 @@ $PgBinDir = Join-Path $InfraDir "postgres"
 $PgDataDir = Join-Path $InfraDir "pgdata"
 $PidsDir = Join-Path $RootDir ".pids"
 
-foreach ($name in @("playground", "ai-runtime", "media-plane", "control-plane", "redis")) {
+foreach ($name in @("frontend", "playground", "ai-runtime", "control-plane", "redis")) {
     $pidFile = Join-Path $PidsDir "$name.pid"
     if (Test-Path $pidFile) {
         $procId = Get-Content $pidFile
@@ -17,8 +17,6 @@ foreach ($name in @("playground", "ai-runtime", "media-plane", "control-plane", 
     }
 }
 
-# Ensure child processes like mediasoup-worker / vite are cleaned up if still running
-Get-Process -Name "mediasoup-worker" -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-Process -Name "redis-server" -ErrorAction SilentlyContinue | Stop-Process -Force
 
 $PgCtl = Join-Path $PgBinDir "bin\pg_ctl.exe"
@@ -26,4 +24,4 @@ if (Test-Path $PgCtl) {
     & $PgCtl -D $PgDataDir stop -m fast
 }
 
-Write-Host "YourVoice local services stopped."
+Write-Host "YourVideo local services stopped."

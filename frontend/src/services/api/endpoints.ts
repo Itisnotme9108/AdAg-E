@@ -1,4 +1,4 @@
-import { ENV, getMediaHealthUrl } from "../../config/env";
+import { ENV } from "../../config/env";
 import type {
   AgentConfig,
   AgentProviderCatalog,
@@ -11,9 +11,9 @@ import type {
   BillingPlan,
   ControlHealthV1,
   CreditLedgerEntry,
-  MediaHealth,
   OpenApiSpec,
   Participant,
+  ParticipantPermissions,
   Project,
   ProjectCredentials,
   ProjectSubscription,
@@ -63,13 +63,6 @@ export const healthApi = {
   },
   controlHealth(token: string) {
     return apiRequest<ControlHealthV1>("/v1/health", { token });
-  },
-  async mediaHealth(): Promise<MediaHealth> {
-    const resp = await fetch(getMediaHealthUrl());
-    if (!resp.ok) {
-      throw new Error(`Media health HTTP ${resp.status}`);
-    }
-    return (await resp.json()) as MediaHealth;
   },
   openApiSpec() {
     return apiRequest<OpenApiSpec>("/openapi.json");
@@ -175,6 +168,27 @@ export const roomsApi = {
       token,
       body: reason ? { reason } : {}
     });
+  },
+  updateParticipantPermissions(
+    token: string,
+    roomId: string,
+    participantRef: string,
+    permissions: ParticipantPermissions
+  ) {
+    return apiRequest<Participant>(
+      `/v1/rooms/${roomId}/participants/${encodeURIComponent(participantRef)}/permissions`,
+      {
+        method: "PATCH",
+        token,
+        body: { permissions }
+      }
+    );
+  },
+  revokeToken(token: string, roomId: string, tokenId: string, disconnect = true) {
+    return apiRequest<{ token_id: string; revoked_at: string; provider_disconnected: boolean }>(
+      `/v1/rooms/${roomId}/tokens/${tokenId}/revoke?disconnect=${disconnect}`,
+      { method: "POST", token }
+    );
   },
   listBans(token: string, roomId: string) {
     return apiRequest<RoomBan[]>(`/v1/rooms/${roomId}/bans`, { token });

@@ -6,21 +6,91 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.adapters.media_provider import ProviderPermissions
+
+
+class MediaConfig(BaseModel):
+    """Flexible room media capabilities (replaces legacy audio_only lock)."""
+
+    audio: bool = True
+    video: bool = True
+    screen_share: bool = True
+
 
 class ParticipantPermissions(BaseModel):
-    join: bool = True
-    publish_audio: bool = True
-    subscribe_audio: bool = True
-    mute_self: bool = True
-    disconnect_participant: bool = False
+    """Unified YourVideo application-level permission model.
+
+    Explicitly mapped to least-privilege LiveKit VideoGrants / ParticipantPermission
+    by the media provider adapter. `can_mute_self`, `can_disconnect_participants`, and
+    `can_manage_room` are application-enforced and never confer raw LiveKit `room_admin`
+    JWT privileges to clients.
+    """
+
+    can_join: bool = True
+    can_publish: bool = True
+    can_publish_audio: bool = True
+    can_publish_video: bool = True
+    can_share_screen: bool = False
+    can_subscribe: bool = True
+    can_mute_self: bool = True
+    can_disconnect_participants: bool = False
+    can_manage_room: bool = False
+
+    @classmethod
+    def from_stored(cls, raw: dict[str, Any] | None) -> ParticipantPermissions:
+        """Loads both canonical YourVideo permissions and legacy YourVoice JSON rows."""
+        if not raw:
+            return cls()
+        if "can_join" in raw or "can_publish_audio" in raw or "can_publish_video" in raw:
+            return cls(
+                can_join=bool(raw.get("can_join", True)),
+                can_publish=bool(raw.get("can_publish", True)),
+                can_publish_audio=bool(raw.get("can_publish_audio", True)),
+                can_publish_video=bool(raw.get("can_publish_video", True)),
+                can_share_screen=bool(raw.get("can_share_screen", False)),
+                can_subscribe=bool(raw.get("can_subscribe", True)),
+                can_mute_self=bool(raw.get("can_mute_self", True)),
+                can_disconnect_participants=bool(raw.get("can_disconnect_participants", False)),
+                can_manage_room=bool(raw.get("can_manage_room", False)),
+            )
+        # Legacy YourVoice schema fallback
+        pub_audio = bool(raw.get("publish_audio", True))
+        return cls(
+            can_join=bool(raw.get("join", True)),
+            can_publish=pub_audio,
+            can_publish_audio=pub_audio,
+            can_publish_video=False,
+            can_share_screen=False,
+            can_subscribe=bool(raw.get("subscribe_audio", True)),
+            can_mute_self=bool(raw.get("mute_self", True)),
+            can_disconnect_participants=bool(raw.get("disconnect_participant", False)),
+            can_manage_room=False,
+        )
+
+    def to_provider_permissions(self) -> ProviderPermissions:
+        return ProviderPermissions(
+            can_join=self.can_join,
+            can_publish=self.can_publish,
+            can_publish_audio=self.can_publish_audio,
+            can_publish_video=self.can_publish_video,
+            can_share_screen=self.can_share_screen,
+            can_subscribe=self.can_subscribe,
+            can_mute_self=self.can_mute_self,
+            can_disconnect_participants=self.can_disconnect_participants,
+            can_manage_room=self.can_manage_room,
+        )
 
     def to_camel(self) -> dict[str, bool]:
         return {
-            "join": self.join,
-            "publishAudio": self.publish_audio,
-            "subscribeAudio": self.subscribe_audio,
-            "muteSelf": self.mute_self,
-            "disconnectParticipant": self.disconnect_participant,
+            "canJoin": self.can_join,
+            "canPublish": self.can_publish,
+            "canPublishAudio": self.can_publish_audio,
+            "canPublishVideo": self.can_publish_video,
+            "canShareScreen": self.can_share_screen,
+            "canSubscribe": self.can_subscribe,
+            "canMuteSelf": self.can_mute_self,
+            "canDisconnectParticipants": self.can_disconnect_participants,
+            "canManageRoom": self.can_manage_room,
         }
 
 
@@ -115,16 +185,13 @@ class RoomCreateRequest(BaseModel):
     project_id: uuid.UUID | None = None
     external_name: str | None = Field(default=None, max_length=128)
     max_participants: int = Field(default=16, ge=2, le=200)
-    audio_only: bool = True
+    media_config: MediaConfig | None = None
+    audio_only: bool | None = Field(
+        default=None,
+        description="Deprecated compatibility flag. Prefer media_config {audio, video, screen_share}.",
+    )
     ttl_seconds: int = Field(default=7200, ge=60, le=86400)
     default_permissions: ParticipantPermissions = Field(default_factory=ParticipantPermissions)
-
-    @field_validator("audio_only")
-    @classmethod
-    def enforce_audio_only(cls, v: bool) -> bool:
-        if not v:
-            raise ValueError("YourVoice v1 supports audio_only=true exclusively")
-        return v
 
 
 class RoomResponse(BaseModel):
@@ -133,8 +200,10 @@ class RoomResponse(BaseModel):
     external_name: str | None
     max_participants: int
     audio_only: bool
+    media_config: MediaConfig
     default_permissions: ParticipantPermissions
     status: str
+    provider: str
     expires_at: datetime
     created_at: datetime
     closed_at: datetime | None
@@ -146,13 +215,7 @@ class RoomJoinRequest(BaseModel):
     display_name: str = Field(min_length=1, max_length=128)
     participant_type: str = Field(default="human", pattern="^(human|ai_agent|sip)$")
     permissions: ParticipantPermissions | None = None
-    token_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
-
-
-class IceServerEntry(BaseModel):
-    urls: list[str]
-    username: str | None = None
-    credential: str | None = None
+    token_ttl_seconds: int = Field(default=900, ge=60, le=3600)
 
 
 class RoomJoinResponse(BaseModel):
@@ -162,9 +225,12 @@ class RoomJoinResponse(BaseModel):
     external_user_id: str
     display_name: str
     token: str
+    token_id: uuid.UUID
     expires_at: datetime
-    signaling_url: str
-    ice_servers: list[IceServerEntry]
+    provider_url: str
+    provider: str
+    simulated: bool = False
+    media_config: MediaConfig
     permissions: ParticipantPermissions
 
 
@@ -186,6 +252,7 @@ class RoomSessionResponse(BaseModel):
 class RoomUpdateRequest(BaseModel):
     external_name: str | None = Field(default=None, max_length=128)
     max_participants: int | None = Field(default=None, ge=2, le=200)
+    media_config: MediaConfig | None = None
     ttl_seconds: int | None = Field(default=None, ge=60, le=86400)
     default_permissions: ParticipantPermissions | None = None
 
@@ -198,14 +265,27 @@ class ParticipantResponse(BaseModel):
     display_name: str
     participant_type: str
     permissions: ParticipantPermissions
+    published_media_types: list[str] = Field(default_factory=list)
     status: str
     joined_at: datetime | None
     left_at: datetime | None
     created_at: datetime
 
 
+class ParticipantPermissionsUpdateRequest(BaseModel):
+    permissions: ParticipantPermissions
+
+
 class ParticipantKickRequest(BaseModel):
     reason: str | None = Field(default="kicked_by_moderator", max_length=255)
+
+
+class TokenRevokeResponse(BaseModel):
+    token_id: uuid.UUID
+    room_id: uuid.UUID
+    participant_id: uuid.UUID
+    revoked_at: datetime
+    provider_disconnected: bool = False
 
 
 class RoomBanCreateRequest(BaseModel):
@@ -249,7 +329,7 @@ class WebhookResponse(BaseModel):
 
 class WebhookCreatedResponse(WebhookResponse):
     signing_secret: str
-    note: str = "Store signing_secret securely to verify X-YourVoice-Signature headers."
+    note: str = "Store signing_secret securely to verify X-YourVideo-Signature headers."
 
 
 class WebhookDeliveryResponse(BaseModel):
@@ -270,7 +350,7 @@ class WebhookDeliveryResponse(BaseModel):
 # --- AI Agents ---
 
 class AgentConfigPayload(BaseModel):
-    display_name: str = Field(default="YourVoice AI Agent", min_length=1, max_length=128)
+    display_name: str = Field(default="YourVideo AI Agent", min_length=1, max_length=128)
     language: str = Field(default="en", min_length=2, max_length=32)
     auto_detect_language: bool = True
     voice: str | None = Field(default=None, max_length=64)
@@ -371,26 +451,7 @@ class InternalAgentTelemetryRequest(BaseModel):
     transcripts: list[dict[str, Any]] = Field(default_factory=list)
 
 
-# --- Internal Media Plane ---
-
-class InternalVerifyTokenRequest(BaseModel):
-    token: str
-    room_id: str
-
-
-class InternalVerifyTokenResponse(BaseModel):
-    valid: bool
-    reason: str | None = None
-    project_id: str | None = None
-    room_id: str | None = None
-    participant_id: str | None = None
-    external_user_id: str | None = None
-    display_name: str | None = None
-    session_id: str | None = None
-    max_participants: int | None = None
-    room_expires_at: str | None = None
-    permissions: dict[str, bool] | None = None
-
+# --- Internal Service ---
 
 class InternalSessionEventRequest(BaseModel):
     event: str = Field(
@@ -401,20 +462,11 @@ class InternalSessionEventRequest(BaseModel):
     participant_id: uuid.UUID | None = None
     session_id: uuid.UUID | None = None
     connection_id: str | None = Field(default=None, max_length=64)
-    worker_pid: int | None = None
-    ice_state: str | None = None
-    dtls_state: str | None = None
-    producer_count: int | None = Field(default=None, ge=0)
-    consumer_count: int | None = Field(default=None, ge=0)
     duration_seconds: int = Field(default=0, ge=0)
     audio_bytes_sent: int = Field(default=0, ge=0)
     audio_bytes_received: int = Field(default=0, ge=0)
     disconnect_reason: str | None = Field(default=None, max_length=255)
     metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-class InternalActiveRoomsCheckRequest(BaseModel):
-    room_ids: list[uuid.UUID] = Field(default_factory=list, max_length=500)
 
 
 # --- Billing & Quotas ---
@@ -481,4 +533,3 @@ class CreditTopUpRequest(BaseModel):
         if v == 0:
             raise ValueError("amount_cents must be non-zero")
         return v
-

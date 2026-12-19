@@ -1,29 +1,29 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: yourvoice-postgres
+    container_name: yourvideo-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-yourvoice}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-yourvoice_dev_pass}
-      POSTGRES_DB: ${POSTGRES_DB:-yourvoice}
+      POSTGRES_USER: ${POSTGRES_USER:-yourvideo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-yourvideo_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-yourvideo}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-yourvoice} -d ${POSTGRES_DB:-yourvoice}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-yourvideo} -d ${POSTGRES_DB:-yourvideo}"]
       interval: 5s
       timeout: 5s
       retries: 10
 
   redis:
     image: redis:7-alpine
-    container_name: yourvoice-redis
+    container_name: yourvideo-redis
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -32,58 +32,37 @@ services:
       timeout: 3s
       retries: 10
 
-  coturn:
-    image: coturn/coturn:4.6-alpine
-    container_name: yourvoice-coturn
-    network_mode: host
-    volumes:
-      - ./infra/coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
-    environment:
-      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-dev-turn-shared-secret-change-me}
-      TURN_REALM: ${TURN_REALM:-yourvoice.local}
-      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
-    entrypoint:
-      - "sh"
-      - "-c"
-      - |
-        set -- -c /etc/coturn/turnserver.conf --static-auth-secret="$$TURN_SHARED_SECRET" --realm="$$TURN_REALM"
-        if [ -n "$$TURN_EXTERNAL_IP" ]; then
-          set -- "$$@" --external-ip="$$TURN_EXTERNAL_IP"
-        fi
-        exec turnserver "$$@"
-    restart: unless-stopped
-
   control-plane:
     build:
       context: ./control-plane
       dockerfile: Dockerfile
-    container_name: yourvoice-control-plane
+    container_name: yourvideo-control-plane
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
-      YOURVOICE_ENV: ${YOURVOICE_ENV:-development}
+      YOURVIDEO_ENV: ${YOURVIDEO_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-yourvoice}:${POSTGRES_PASSWORD:-yourvoice_dev_pass}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-yourvoice}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-yourvideo}:${POSTGRES_PASSWORD:-yourvideo_dev_pass}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-yourvideo}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-jwt-secret-change-me-in-production-32bytes}
-      TOKEN_SIGNING_SECRET: ${TOKEN_SIGNING_SECRET:-dev-room-token-signing-secret-change-me-32bytes}
-      API_KEY_PEPPER: ${API_KEY_PEPPER:-dev-api-key-pepper-change-me-32bytes}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-dev-internal-control-media-secret-change-me}
-      MEDIA_HOST: ${MEDIA_HOST:-media-plane}
-      MEDIA_PORT: ${MEDIA_PORT:-3001}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-yourvideo-jwt-secret-change-in-production-32b}
+      TOKEN_SIGNING_SECRET: ${TOKEN_SIGNING_SECRET:-dev-yourvideo-token-signing-secret-change-me-32b}
+      API_KEY_PEPPER: ${API_KEY_PEPPER:-dev-yourvideo-api-key-pepper-change-me-32bytes}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-dev-yourvideo-internal-api-secret-change-me-32b}
+      MEDIA_PROVIDER: ${MEDIA_PROVIDER:-mock}
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      LIVEKIT_EMPTY_TIMEOUT_SECONDS: ${LIVEKIT_EMPTY_TIMEOUT_SECONDS:-300}
+      ROOM_TOKEN_DEFAULT_TTL_SECONDS: ${ROOM_TOKEN_DEFAULT_TTL_SECONDS:-900}
+      ROOM_TOKEN_MAX_TTL_SECONDS: ${ROOM_TOKEN_MAX_TTL_SECONDS:-3600}
       AI_RUNTIME_URL: ${AI_RUNTIME_URL:-http://ai-runtime:8010}
-      PUBLIC_SIGNALING_URL: ${PUBLIC_SIGNALING_URL:-ws://127.0.0.1:3001/ws}
-      STUN_URLS: ${STUN_URLS:-stun:127.0.0.1:3478}
-      TURN_URLS: ${TURN_URLS:-turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp}
-      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-dev-turn-shared-secret-change-me}
-      TURN_CREDENTIAL_TTL_SECONDS: ${TURN_CREDENTIAL_TTL_SECONDS:-3600}
       RATE_LIMIT_REQUESTS_PER_MINUTE: ${RATE_LIMIT_REQUESTS_PER_MINUTE:-120}
       AUTH_RATE_LIMIT_REQUESTS_PER_MINUTE: ${AUTH_RATE_LIMIT_REQUESTS_PER_MINUTE:-60}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:5173,http://localhost:5173}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:5174,http://localhost:5174}
     ports:
-      - "${CONTROL_BIND_IP:-0.0.0.0}:8000:8000"
+      - "${CONTROL_BIND_IP:-127.0.0.1}:8000:8000"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -93,77 +72,42 @@ services:
       redis:
         condition: service_healthy
 
-  media-plane:
-    build:
-      context: ./media-plane
-      dockerfile: Dockerfile
-    container_name: yourvoice-media-plane
-    restart: unless-stopped
-    stop_grace_period: 30s
-    environment:
-      YOURVOICE_ENV: ${YOURVOICE_ENV:-development}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      MEDIA_HOST: 0.0.0.0
-      MEDIA_PORT: ${MEDIA_PORT:-3001}
-      CONTROL_INTERNAL_URL: ${CONTROL_INTERNAL_URL:-http://control-plane:8000}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-dev-internal-control-media-secret-change-me}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:5173,http://localhost:5173}
-      MEDIASOUP_WORKER_COUNT: ${MEDIASOUP_WORKER_COUNT:-1}
-      MEDIASOUP_LISTEN_IP: 0.0.0.0
-      MEDIASOUP_ANNOUNCED_IP: ${MEDIASOUP_ANNOUNCED_IP:-127.0.0.1}
-      MEDIASOUP_MIN_PORT: ${MEDIASOUP_MIN_PORT:-40000}
-      MEDIASOUP_MAX_PORT: ${MEDIASOUP_MAX_PORT:-40100}
-    ports:
-      - "${MEDIA_WS_BIND_IP:-0.0.0.0}:3001:3001"
-      - "40000-40100:40000-40100/udp"
-      - "40000-40100:40000-40100/tcp"
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    depends_on:
-      control-plane:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
   playground:
     build:
       context: .
       dockerfile: playground/Dockerfile
-    container_name: yourvoice-playground
+    container_name: yourvideo-playground
     environment:
       VITE_CONTROL_API_URL: ${VITE_CONTROL_API_URL:-http://127.0.0.1:8000}
-      VITE_SIGNALING_URL: ${VITE_SIGNALING_URL:-ws://127.0.0.1:3001/ws}
     ports:
-      - "${PLAYGROUND_BIND_IP:-0.0.0.0}:5173:5173"
+      - "${PLAYGROUND_BIND_IP:-127.0.0.1}:5173:5173"
     depends_on:
       control-plane:
         condition: service_healthy
-      media-plane:
-        condition: service_healthy
 
+  # Optional AI runtime — does not block core audio/video functionality.
+  # Start with: docker compose --profile ai up -d
   ai-runtime:
+    profiles: ["ai"]
     build:
       context: ./ai-runtime
       dockerfile: Dockerfile
-    container_name: yourvoice-ai-runtime
+    container_name: yourvideo-ai-runtime
     restart: unless-stopped
     stop_grace_period: 20s
     environment:
-      YOURVOICE_ENV: ${YOURVOICE_ENV:-development}
+      YOURVIDEO_ENV: ${YOURVIDEO_ENV:-development}
       AI_RUNTIME_PORT: ${AI_RUNTIME_PORT:-8010}
       CONTROL_INTERNAL_URL: ${CONTROL_INTERNAL_URL:-http://control-plane:8000}
-      MEDIA_INTERNAL_URL: http://media-plane:${MEDIA_PORT:-3001}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-dev-internal-control-media-secret-change-me}
-      RTP_BIND_IP: 0.0.0.0
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-dev-yourvideo-internal-api-secret-change-me-32b}
+      AI_PROVIDER_MODE: ${AI_PROVIDER_MODE:-mock}
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     ports:
-      - "${AI_RUNTIME_BIND_IP:-0.0.0.0}:8010:8010"
+      - "${AI_RUNTIME_BIND_IP:-127.0.0.1}:8010:8010"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/ready', timeout=3)"]
       interval: 10s
@@ -171,8 +115,6 @@ services:
       retries: 5
     depends_on:
       control-plane:
-        condition: service_healthy
-      media-plane:
         condition: service_healthy
 
 volumes:

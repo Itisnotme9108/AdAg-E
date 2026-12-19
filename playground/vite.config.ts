@@ -7,7 +7,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      "@yourvoice/client-sdk": path.resolve(__dirname, "../sdk/src/index.ts")
+      "@yourvideo/client-sdk": path.resolve(__dirname, "../sdk/src/index.ts")
     }
   },
   server: {

@@ -4,19 +4,19 @@ import logging
 import threading
 from typing import Any
 
-import httpx
 from fastapi import APIRouter, Depends, Response, status
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
+from app.adapters.livekit import get_media_provider
+from app.adapters.media_provider import run_provider_async
 from app.db import get_db
 from app.models import Participant, Room, WebhookDelivery
 from app.redis_client import get_redis
 from app.security import AuthContext, get_auth_context, verify_internal_secret
 
-logger = logging.getLogger("yourvoice.observability")
+logger = logging.getLogger("yourvideo.observability")
 router = APIRouter(tags=["observability"])
 
 _metrics_lock = threading.Lock()
@@ -31,7 +31,7 @@ def increment_http_requests() -> None:
 
 @router.get("/health")
 def liveness() -> dict[str, str]:
-    return {"status": "ok", "service": "yourvoice-control-plane"}
+    return {"status": "ok", "service": "yourvideo-control-plane"}
 
 
 @router.get("/ready")
@@ -49,13 +49,24 @@ def readiness(response: Response, db: Session = Depends(get_db)) -> dict[str, An
     except Exception:
         redis_ok = False
 
-    ready = db_ok and redis_ok
+    provider = get_media_provider()
+    provider_status = run_provider_async(provider.health_check())
+
+    ready = db_ok and redis_ok and provider_status.ok
     if not ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {
         "status": "ready" if ready else "not_ready",
         "postgres": {"ok": db_ok},
         "redis": {"ok": redis_ok},
+        "media_provider": {
+            "provider": provider_status.provider_name,
+            "configured": provider_status.configured,
+            "ok": provider_status.ok,
+            "simulated": provider_status.simulated,
+            "latency_ms": provider_status.latency_ms,
+            "detail": provider_status.detail,
+        },
     }
 
 
@@ -64,8 +75,6 @@ def authenticated_health(
     _ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    settings = get_settings()
-
     db_ok = False
     active_rooms_db: int | None = None
     joined_participants_db: int | None = None
@@ -89,22 +98,10 @@ def authenticated_health(
         logger.warning("Redis health check failed: %s", type(exc).__name__)
         redis_ok = False
 
-    media_metrics: dict[str, Any] = {"reachable": False}
-    try:
-        resp = httpx.get(
-            f"{settings.media_internal_url}/metrics",
-            headers={"X-Internal-Secret": settings.internal_api_secret},
-            timeout=2.0,
-        )
-        if resp.status_code == 200:
-            media_metrics = {"reachable": True, **resp.json()}
-        else:
-            media_metrics = {"reachable": False, "status_code": resp.status_code}
-    except Exception as exc:
-        logger.debug("Media plane metrics unreachable: %s", type(exc).__name__)
-        media_metrics = {"reachable": False, "error": "Media plane unreachable"}
+    provider = get_media_provider()
+    ps = run_provider_async(provider.health_check())
 
-    overall_ok = db_ok and redis_ok and bool(media_metrics.get("reachable"))
+    overall_ok = db_ok and redis_ok and ps.ok
     return {
         "status": "ok" if overall_ok else "degraded",
         "postgres": {"ok": db_ok},
@@ -113,7 +110,15 @@ def authenticated_health(
             "active_rooms": active_rooms_db,
             "joined_participants": joined_participants_db,
         },
-        "media_plane": media_metrics,
+        "media_provider": {
+            "provider": ps.provider_name,
+            "configured": ps.configured,
+            "ok": ps.ok,
+            "simulated": ps.simulated,
+            "latency_ms": ps.latency_ms,
+            "active_room_count": ps.active_room_count,
+            "detail": ps.detail,
+        },
     }
 
 
@@ -147,16 +152,16 @@ def prometheus_metrics(db: Session = Depends(get_db)) -> str:
         req_total = _http_requests_total
 
     lines = [
-        "# TYPE yourvoice_http_requests_total counter",
-        f"yourvoice_http_requests_total {req_total}",
-        "# TYPE yourvoice_active_rooms gauge",
-        f"yourvoice_active_rooms {active_rooms}",
-        "# TYPE yourvoice_joined_participants gauge",
-        f"yourvoice_joined_participants {joined_participants}",
-        "# TYPE yourvoice_webhook_deliveries_pending gauge",
-        f"yourvoice_webhook_deliveries_pending {pending_webhooks}",
-        "# TYPE yourvoice_webhook_deliveries_failed gauge",
-        f"yourvoice_webhook_deliveries_failed {failed_webhooks}",
+        "# TYPE yourvideo_http_requests_total counter",
+        f"yourvideo_http_requests_total {req_total}",
+        "# TYPE yourvideo_active_rooms gauge",
+        f"yourvideo_active_rooms {active_rooms}",
+        "# TYPE yourvideo_joined_participants gauge",
+        f"yourvideo_joined_participants {joined_participants}",
+        "# TYPE yourvideo_webhook_deliveries_pending gauge",
+        f"yourvideo_webhook_deliveries_pending {pending_webhooks}",
+        "# TYPE yourvideo_webhook_deliveries_failed gauge",
+        f"yourvideo_webhook_deliveries_failed {failed_webhooks}",
         "",
     ]
     return "\n".join(lines)

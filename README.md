@@ -1,39 +1,57 @@
-# YourVoice — Real-Time Voice Infrastructure
+# YourVideo — Real-Time Audio/Video Infrastructure Platform
 
-YourVoice is an audio-only, Agora-inspired real-time voice communication platform with a strict separation between its **Control Plane** (FastAPI + PostgreSQL + Redis) and **Media Plane** (Node.js + TypeScript + mediasoup SFU + WebSocket signaling).
+YourVideo is an independent, developer-facing real-time audio and video communication infrastructure platform powered by **LiveKit Cloud**.
 
-## Key Features (v1 — Audio Only)
+Its architecture cleanly separates:
+- **Control Plane (`control-plane/`)** — Python + FastAPI + PostgreSQL + Redis. Owns developer accounts, multi-tenant projects, API keys, room lifecycle, unified permissions, least-privilege LiveKit token minting, participant revocation, inbound LiveKit webhooks, outbound signed webhook delivery, usage metering, billing plans, audit logs, and provider reconciliation. **Never carries audio/video media streams.**
+- **Media Transport (LiveKit Cloud)** — Managed global WebRTC SFU, ICE/STUN/TURN, adaptive streaming, simulcast, and DTLS-SRTP media encryption. Accessed exclusively via the official `livekit-api` Python Server SDK (backend) and `livekit-client` TypeScript SDK (clients).
+- **Client SDK (`sdk/` → `@yourvideo/client-sdk`)** — Typed TypeScript SDK for joining rooms, audio/video/screen-share controls, device selection, remote subscriptions, connection quality, and reconnection.
+- **Developer Console (`frontend/` → `@yourvideo/frontend`)** — React 19 + Vite console for managing projects, API keys, rooms, participants, bans, usage/billing, webhooks, diagnostics, and public `/demo`.
+- **Developer Playground (`playground/` → `@yourvideo/playground`)** — Standalone React 19 + Vite testing environment for live audio/video/screen-share rooms.
+- **AI Runtime (`ai-runtime/`, optional)** — Isolated conversational AI orchestration (does not block core A/V).
 
-- **Multi-Tenant Project & API Key Management:** Isolated developer projects, rotatable app credentials, prefix + HMAC-hashed API keys (`yv_live_...`), and revocation.
-- **Room Lifecycle & Access Tokens:** Programmatic room creation (`POST /v1/rooms`), server-authoritative permissions, room expiration, participant caps, and signed `HS256` room tokens persisted by hash/JTI.
-- **Self-Hosted mediasoup SFU:** Audio-only Opus (`48kHz`) router, DTLS-SRTP media encryption, UDP + TCP fallback `WebRtcTransport`, and versioned (`1.0`) Zod-validated WebSocket signaling.
-- **TypeScript Client SDK (`@yourvoice/client-sdk`):** Clean developer API (`connect`, `enableMicrophone`, `publishAudio`, `mute`, `unmute`, `leave`, `getConnectionStats`, typed events).
-- **React Developer Playground:** Minimal UI for testing multi-browser audio rooms, mic device selection, mute/unmute, speaking indicators, and live RTP stats.
-- **Future-Ready Extension Boundaries:** Decoupled `AbstractAIParticipant` + `AIMediaBridge` (`PlainTransport`) and `TelephonyAdapter` (`MockTelephonyAdapter` for dev, Asterisk/SIP trunk integration path).
+> **Note:** Legacy YourVoice `media-plane/` (mediasoup SFU) and `infra/coturn/` are **retired** and unused by YourVideo. See [`media-plane/DEPRECATED.md`](./media-plane/DEPRECATED.md).
 
-## Quick Start (Windows Local Dev)
+## Quick Start
 
+### 1. Configure Environment
 ```powershell
-# 1. Bootstrap local PostgreSQL 16.6, Redis 8.12.1, and Python venv
+Copy-Item .env.example .env
+```
+For offline local development/tests, leave `MEDIA_PROVIDER=mock` (explicitly marks responses `simulated=true`).  
+For real audio/video media, set:
+```env
+MEDIA_PROVIDER=livekit
+LIVEKIT_URL=wss://<your-project>.livekit.cloud
+LIVEKIT_API_KEY=<your-api-key>
+LIVEKIT_API_SECRET=<your-api-secret>
+```
+**Never put LiveKit secrets in `VITE_*` variables or frontend code.**
+
+### 2. Run with Windows Local Scripts (No Docker)
+```powershell
 powershell -ExecutionPolicy Bypass -File .\infra\scripts\setup-windows-infra.ps1
-
-# 2. Build Media Plane, SDK, and Playground
-cd media-plane; npm install; npm run build; cd ..
-cd sdk; npm install; npm run build; cd ..
-cd playground; npm install; npm run build; cd ..
-
-# 3. Start all local services
 powershell -ExecutionPolicy Bypass -File .\infra\scripts\start-local.ps1
 ```
+- Control Plane API & Swagger: `http://127.0.0.1:8000/docs`
+- Developer Playground: `http://127.0.0.1:5173`
+- Developer Console Frontend: `http://localhost:5174`
 
-Open `http://127.0.0.1:5173` in two browser tabs, click **Create Room & Mint Token** in Tab 1, copy the Room ID and mint a second token (or join via API) in Tab 2, and speak.
+### 3. Run with Docker Compose
+```bash
+docker compose up --build
+```
+Optional AI runtime: `docker compose --profile ai up --build`.
 
 ## Documentation
-
-- [ARCHITECTURE.md](./ARCHITECTURE.md) — System design, Control/Media separation, AI & SIP extension boundaries
-- [API_REFERENCE.md](./API_REFERENCE.md) — Control Plane REST API & WebSocket Signaling v1.0 specification
-- [SDK_USAGE.md](./SDK_USAGE.md) — `@yourvoice/client-sdk` installation, API, and examples
-- [LOCAL_SETUP.md](./LOCAL_SETUP.md) — Windows native, WSL2 (`coturn`), and Docker Compose setup
-- [SECURITY.md](./SECURITY.md) — Threat model, token trust, API key hashing, DTLS-SRTP, rate limiting
-- [TEST_REPORT.md](./TEST_REPORT.md) — Verified unit, integration, and multi-browser WebRTC audio test results
-- [ROADMAP.md](./ROADMAP.md) — Next milestones (AI agents, SIP/Asterisk, recording/transcription, scaling)
+- [ARCHITECTURE.md](./ARCHITECTURE.md)
+- [API_REFERENCE.md](./API_REFERENCE.md)
+- [SDK_USAGE.md](./SDK_USAGE.md)
+- [SECURITY.md](./SECURITY.md)
+- [LOCAL_SETUP.md](./LOCAL_SETUP.md)
+- [RUNBOOK.md](./RUNBOOK.md)
+- [ROADMAP.md](./ROADMAP.md)
+- [STATUS.md](./STATUS.md)
+- [docs/YOURVIDEO_INITIAL_AUDIT.md](./docs/YOURVIDEO_INITIAL_AUDIT.md)
+- [docs/YOURVIDEO_MIGRATION_PLAN.md](./docs/YOURVIDEO_MIGRATION_PLAN.md)
+- [docs/YOURVIDEO_IMPLEMENTATION_REPORT.md](./docs/YOURVIDEO_IMPLEMENTATION_REPORT.md)

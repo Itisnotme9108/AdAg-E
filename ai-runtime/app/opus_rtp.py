@@ -1,3 +1,6 @@
+# DEPRECATED: Legacy YourVoice mediasoup PlainTransport RTP helper.
+# Retained only for backward-compatibility with existing ai-runtime unit tests.
+# YourVideo uses LiveKit Cloud for media transport.
 from __future__ import annotations
 
 import array

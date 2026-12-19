@@ -47,13 +47,6 @@ export function DiagnosticsPage() {
     retry: false
   });
 
-  const mediaHealthQuery = useQuery({
-    queryKey: ["media-health"],
-    queryFn: () => healthApi.mediaHealth(),
-    refetchInterval: 5000,
-    retry: false
-  });
-
   const v1HealthQuery = useQuery({
     queryKey: ["v1-health"],
     queryFn: () => healthApi.controlHealth(token!),
@@ -64,11 +57,11 @@ export function DiagnosticsPage() {
 
   const refreshAll = () => {
     void readyQuery.refetch();
-    void mediaHealthQuery.refetch();
     void v1HealthQuery.refetch();
   };
 
   const d = snapshot.diagnostics;
+  const mp = v1HealthQuery.data?.media_provider ?? readyQuery.data?.media_provider;
 
   const backendRows = [
     {
@@ -87,18 +80,11 @@ export function DiagnosticsPage() {
       detail: readyQuery.data?.redis.ok ? "Connected (PING)" : "Unavailable"
     },
     {
-      name: "Media Plane Health (:3001/health)",
-      raw: mediaHealthQuery.data?.status ?? (mediaHealthQuery.isError ? "failed" : "connecting"),
-      detail: mediaHealthQuery.data
-        ? `${mediaHealthQuery.data.workers} worker(s), Redis ${mediaHealthQuery.data.redis.ok ? "ok" : "down"}`
-        : "Unreachable"
-    },
-    {
-      name: "Control↔Media Internal Telemetry (/v1/health)",
-      raw: v1HealthQuery.data?.media_plane.reachable ? "ok" : v1HealthQuery.data ? "failed" : "not_available",
-      detail: v1HealthQuery.data?.media_plane.reachable
-        ? `Node ${v1HealthQuery.data.media_plane.nodeId ?? "unknown"} · CPU ${v1HealthQuery.data.media_plane.cpuPercent ?? 0}% · RSS ${v1HealthQuery.data.media_plane.memoryRssMb ?? 0} MB`
-        : v1HealthQuery.data?.media_plane.error ?? "Unavailable"
+      name: "Media Provider Status",
+      raw: mp?.ok ? "ok" : mp ? "failed" : "connecting",
+      detail: mp
+        ? `${mp.provider}${mp.simulated ? " (mock/simulated)" : ""} · latency ${mp.latency_ms ?? "—"} ms · ${mp.detail ?? ""}`
+        : "Checking..."
     }
   ];
 
@@ -215,7 +201,7 @@ export function DiagnosticsPage() {
         <Card>
           <CardHeader
             title="Active Browser WebRTC Session Diagnostics"
-            description="Inspects the active Live Voice Playground mediasoup-client session."
+            description="Inspects the active LiveKit browser session."
             action={<Activity className="h-4 w-4 text-zinc-500" />}
           />
           <div className="divide-y divide-white/[0.06]">

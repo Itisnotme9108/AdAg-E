@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.models import AuditLog
 
-logger = logging.getLogger("yourvoice.audit")
+logger = logging.getLogger("yourvideo.audit")
 
 
 def record_audit_log(
