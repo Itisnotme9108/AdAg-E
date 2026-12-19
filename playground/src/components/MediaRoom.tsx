@@ -68,7 +68,9 @@ export function MediaRoom({
 
   const clientRef = useRef<YourVideoClient | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const localScreenRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioContainerRef = useRef<HTMLDivElement | null>(null);
+  const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
 
   const refreshDevices = useCallback(async () => {
     const client = clientRef.current ?? new YourVideoClient();
@@ -130,12 +132,16 @@ export function MediaRoom({
         if (evt.kind === "video" && evt.source === "camera" && localVideoRef.current) {
           localVideoRef.current.srcObject = new MediaStream([evt.mediaStreamTrack]);
           void localVideoRef.current.play().catch(() => {});
+        } else if (evt.kind === "video" && evt.source === "screen_share") {
+          setLocalScreenStream(new MediaStream([evt.mediaStreamTrack]));
         }
         syncParticipants();
       });
       client.on("localTrackUnpublished", (evt) => {
         if (evt.kind === "video" && evt.source === "camera" && localVideoRef.current) {
           localVideoRef.current.srcObject = null;
+        } else if (evt.kind === "video" && evt.source === "screen_share") {
+          setLocalScreenStream(null);
         }
         syncParticipants();
       });
@@ -177,6 +183,7 @@ export function MediaRoom({
 
       client.on("disconnected", ({ reason }) => {
         setRemoteVideos([]);
+        setLocalScreenStream(null);
         setParticipants([]);
         setMicEnabled(false);
         setCameraEnabled(false);
@@ -219,6 +226,8 @@ export function MediaRoom({
     } finally {
       clientRef.current = null;
       if (localVideoRef.current) localVideoRef.current.srcObject = null;
+      if (localScreenRef.current) localScreenRef.current.srcObject = null;
+      setLocalScreenStream(null);
       setRemoteVideos([]);
       setParticipants([]);
       setMicEnabled(false);
@@ -542,6 +551,25 @@ export function MediaRoom({
             {participantName || "You"} (local) {!cameraEnabled && "· camera off"}
           </span>
         </div>
+
+        {localScreenStream && (
+          <div className="relative aspect-video overflow-hidden rounded-lg border border-indigo-500/40 bg-slate-950">
+            <video
+              ref={(el) => {
+                localScreenRef.current = el;
+                if (el && el.srcObject !== localScreenStream) el.srcObject = localScreenStream;
+              }}
+              data-testid="local-screen-video"
+              autoPlay
+              muted
+              playsInline
+              className="h-full w-full object-contain"
+            />
+            <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-indigo-200">
+              Your screen share
+            </span>
+          </div>
+        )}
 
         {remoteVideos.map((tile) => (
           <div

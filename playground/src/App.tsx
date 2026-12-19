@@ -10,6 +10,14 @@ interface ProjectItem {
   name: string;
 }
 
+interface RoomSummary {
+  id: string;
+  external_name: string | null;
+  status: string;
+  active_participants: number;
+  max_participants: number;
+}
+
 interface TelemetryHealth {
   status: string;
   postgres?: { ok: boolean };
@@ -31,6 +39,9 @@ export default function App() {
   const [devJwt, setDevJwt] = useState("");
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [projectId, setProjectId] = useState("");
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [lastParticipantId, setLastParticipantId] = useState("");
+  const [lastTokenId, setLastTokenId] = useState("");
   const [helperMsg, setHelperMsg] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryHealth | null>(null);
 
@@ -67,34 +78,20 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [checkServers]);
 
-  const mintTokenForRoom = async (jwt: string, targetRoomId: string, name: string) => {
-    const joinResp = await fetch(`${CONTROL_API_URL}/v1/rooms/${targetRoomId}/join`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${jwt}`
-      },
-      body: JSON.stringify({
-        participant_id: `guest_${Math.random().toString(36).slice(2, 8)}`,
-        display_name: name
-      })
+  const loadRoomsForProject = useCallback(async (jwt: string, pid: string) => {
+    if (!jwt || !pid) return;
+    const resp = await fetch(`${CONTROL_API_URL}/v1/projects/${pid}/rooms`, {
+      headers: { Authorization: `Bearer ${jwt}` }
     });
-    if (!joinResp.ok) {
-      throw new Error(`Mint token failed: ${await joinResp.text()}`);
+    if (resp.ok) {
+      const list = (await resp.json()) as RoomSummary[];
+      setRooms(list.filter((r) => r.status === "active"));
     }
-    const data = (await joinResp.json()) as {
-      token: string;
-      provider_url: string;
-      simulated: boolean;
-    };
-    setToken(data.token);
-    setProviderUrl(data.provider_url);
-    setSimulated(Boolean(data.simulated));
-  };
+  }, []);
 
-  const handleQuickSetup = async () => {
-    setHelperMsg(null);
-    try {
+  const ensureAuthAndProject = async (): Promise<{ jwt: string; activePid: string }> => {
+    let jwt = devJwt;
+    if (!jwt) {
       let authResp = await fetch(`${CONTROL_API_URL}/v1/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -108,30 +105,88 @@ export default function App() {
         });
       }
       if (!authResp.ok) throw new Error(`Auth failed: ${await authResp.text()}`);
-      const jwt = ((await authResp.json()) as { access_token: string }).access_token;
+      jwt = ((await authResp.json()) as { access_token: string }).access_token;
       setDevJwt(jwt);
+    }
 
-      const projListResp = await fetch(`${CONTROL_API_URL}/v1/projects`, {
-        headers: { Authorization: `Bearer ${jwt}` }
+    const projListResp = await fetch(`${CONTROL_API_URL}/v1/projects`, {
+      headers: { Authorization: `Bearer ${jwt}` }
+    });
+    const existing = (await projListResp.json()) as ProjectItem[];
+    let projList = existing;
+    let activePid = projectId || existing[0]?.id;
+    if (!activePid) {
+      const createProj = await fetch(`${CONTROL_API_URL}/v1/projects`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${jwt}`
+        },
+        body: JSON.stringify({ name: "Playground Sandbox" })
       });
-      const existing = (await projListResp.json()) as ProjectItem[];
-      let projList = existing;
-      let activePid = projectId || existing[0]?.id;
-      if (!activePid) {
-        const createProj = await fetch(`${CONTROL_API_URL}/v1/projects`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${jwt}`
-          },
-          body: JSON.stringify({ name: "Playground Sandbox" })
-        });
-        const created = (await createProj.json()) as ProjectItem;
-        projList = [created, ...existing];
-        activePid = created.id;
-      }
-      setProjects(projList);
-      setProjectId(activePid);
+      const created = (await createProj.json()) as ProjectItem;
+      projList = [created, ...existing];
+      activePid = created.id;
+    }
+    setProjects(projList);
+    setProjectId(activePid);
+    await loadRoomsForProject(jwt, activePid);
+    return { jwt, activePid };
+  };
+
+  const mintTokenForRoom = async (jwt: string, targetRoomId: string, name: string) => {
+    const rand =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID().replace(/-/g, "").slice(0, 10)
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const uniqueParticipantId = `pg_${rand}`;
+    const joinResp = await fetch(`${CONTROL_API_URL}/v1/rooms/${targetRoomId}/join`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${jwt}`
+      },
+      body: JSON.stringify({
+        participant_id: uniqueParticipantId,
+        display_name: name,
+        reconnect: false
+      })
+    });
+    if (!joinResp.ok) {
+      throw new Error(`Mint token failed: ${await joinResp.text()}`);
+    }
+    const data = (await joinResp.json()) as {
+      token: string;
+      token_id: string;
+      external_user_id: string;
+      provider_url: string;
+      simulated: boolean;
+    };
+    setToken(data.token);
+    setProviderUrl(data.provider_url);
+    setSimulated(Boolean(data.simulated));
+    setLastParticipantId(data.external_user_id);
+    setLastTokenId(data.token_id);
+    setHelperMsg(
+      `Minted unique token for ${name} (${data.external_user_id}). Mint a fresh token in each tab — never share one token across two users.`
+    );
+  };
+
+  const handleLoadRooms = async () => {
+    setHelperMsg(null);
+    try {
+      const { jwt, activePid } = await ensureAuthAndProject();
+      setHelperMsg(`Signed in and loaded active rooms for project ${activePid.slice(0, 8)}….`);
+      await loadRoomsForProject(jwt, activePid);
+    } catch (err) {
+      setHelperMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleQuickSetup = async () => {
+    setHelperMsg(null);
+    try {
+      const { jwt, activePid } = await ensureAuthAndProject();
 
       const roomResp = await fetch(`${CONTROL_API_URL}/v1/rooms`, {
         method: "POST",
@@ -141,7 +196,7 @@ export default function App() {
         },
         body: JSON.stringify({
           project_id: activePid,
-          max_participants: 10,
+          max_participants: 16,
           media_config: {
             audio: true,
             video: allowVideo,
@@ -163,9 +218,9 @@ export default function App() {
       if (!roomResp.ok) throw new Error(`Create room failed: ${await roomResp.text()}`);
       const room = (await roomResp.json()) as { id: string };
       setRoomId(room.id);
+      await loadRoomsForProject(jwt, activePid);
 
       await mintTokenForRoom(jwt, room.id, participantName || "Alice");
-      setHelperMsg(`Created room ${room.id} and minted short-lived participant token.`);
     } catch (err) {
       setHelperMsg(err instanceof Error ? err.message : String(err));
     }
@@ -253,12 +308,36 @@ export default function App() {
                 Project
                 <select
                   value={projectId}
-                  onChange={(e) => setProjectId(e.target.value)}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    setProjectId(pid);
+                    void loadRoomsForProject(devJwt, pid);
+                  }}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
                 >
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {rooms.length > 0 && (
+              <label className="block text-xs text-slate-300">
+                Active Rooms (join an existing room)
+                <select
+                  value={rooms.some((r) => r.id === roomId) ? roomId : ""}
+                  onChange={(e) => {
+                    if (e.target.value) setRoomId(e.target.value);
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="">Select existing room...</option>
+                  {rooms.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.external_name || r.id.slice(0, 8)} ({r.active_participants}/{r.max_participants})
                     </option>
                   ))}
                 </select>
@@ -284,18 +363,34 @@ export default function App() {
               </label>
             </div>
 
-            <button
-              type="button"
-              data-testid="quick-setup-btn"
-              onClick={() => void handleQuickSetup()}
-              className="w-full rounded-lg border border-indigo-500/50 bg-indigo-600/20 px-3 py-2 text-xs font-semibold text-indigo-200 hover:bg-indigo-600/30"
-            >
-              Create Room &amp; Mint Token
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-testid="load-rooms-btn"
+                onClick={() => void handleLoadRooms()}
+                className="rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              >
+                Sign In &amp; Load Rooms
+              </button>
+              <button
+                type="button"
+                data-testid="quick-setup-btn"
+                onClick={() => void handleQuickSetup()}
+                className="rounded-lg border border-indigo-500/50 bg-indigo-600/20 px-2.5 py-2 text-xs font-semibold text-indigo-200 hover:bg-indigo-600/30"
+              >
+                New Room &amp; Token
+              </button>
+            </div>
 
             {projectId && (
-              <div className="rounded bg-slate-950 p-2 font-mono text-[11px] text-slate-400">
-                Project: {projectId}
+              <div className="space-y-0.5 rounded bg-slate-950 p-2 font-mono text-[11px] text-slate-400">
+                <div>Project: {projectId.slice(0, 12)}…</div>
+                {lastParticipantId && (
+                  <div data-testid="minted-participant-id">
+                    Participant: {lastParticipantId}
+                  </div>
+                )}
+                {lastTokenId && <div>Token ID: {lastTokenId.slice(0, 12)}…</div>}
               </div>
             )}
 

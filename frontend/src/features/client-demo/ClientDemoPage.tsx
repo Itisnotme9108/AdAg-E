@@ -2,6 +2,8 @@ import {
   CheckCircle2,
   Mic,
   MicOff,
+  Monitor,
+  MonitorOff,
   PhoneOff,
   Radio,
   ShieldCheck,
@@ -16,7 +18,7 @@ import { useSearchParams } from "react-router-dom";
 import { Badge, Button, Card, ErrorBanner, Input, StatusDot } from "../../components/ui/Primitives";
 import { attachAudioLevelMonitor } from "../../services/media/audioMonitor";
 import { MediaEngine, type MediaEngineSnapshot } from "../../services/media/mediaEngine";
-import { decodeInviteCode, parseJwtClaims } from "../../utils/format";
+import { decodeInviteCode, getTokenIdentity, parseJwtClaims } from "../../utils/format";
 
 export function ClientDemoPage() {
   const [searchParams] = useSearchParams();
@@ -29,22 +31,46 @@ export function ClientDemoPage() {
   const [snapshot, setSnapshot] = useState<MediaEngineSnapshot>(() => engine.getSnapshot());
   const [audioLevels, setAudioLevels] = useState<Record<string, number>>({});
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
+  const [videoInputs, setVideoInputs] = useState<MediaDeviceInfo[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState("");
+  const [selectedCamId, setSelectedCamId] = useState("");
 
   const initialRoomId = searchParams.get("roomId") ?? "";
   const initialToken = searchParams.get("token") ?? "";
   const initialUrl = searchParams.get("url") ?? "";
-  const initialClaims = initialToken ? parseJwtClaims(initialToken) : null;
+  const initialIdentity = getTokenIdentity(initialToken ? parseJwtClaims(initialToken) : null);
 
   const [roomOrInviteInput, setRoomOrInviteInput] = useState(initialRoomId);
   const [providerUrlInput, setProviderUrlInput] = useState(initialUrl);
   const [tokenInput, setTokenInput] = useState(initialToken);
-  const [displayNameInput, setDisplayNameInput] = useState(initialClaims?.display_name ?? "");
+  const [displayNameInput, setDisplayNameInput] = useState(initialIdentity.displayName);
   const [joining, setJoining] = useState(false);
   const [uiError, setUiError] = useState<string | null>(null);
 
   const audioRefs = useRef<Map<string, HTMLAudioElement>>(new Map());
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const localScreenRef = useRef<HTMLVideoElement | null>(null);
   const monitorCleanupsRef = useRef<Map<string, () => void>>(new Map());
+
+  const refreshDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const mics = devices.filter((d) => d.kind === "audioinput");
+      const cams = devices.filter((d) => d.kind === "videoinput");
+      setAudioInputs(mics);
+      setVideoInputs(cams);
+      if (mics.length > 0) setSelectedMicId((prev) => prev || mics[0].deviceId);
+      if (cams.length > 0) setSelectedCamId((prev) => prev || cams[0].deviceId);
+    } catch {
+      // Ignore enumerate failures before permission grant
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDevices();
+  }, [refreshDevices]);
 
   useEffect(() => {
     const unsub = engine.subscribe((next) => setSnapshot(next));
@@ -66,6 +92,17 @@ export function ClientDemoPage() {
       el.srcObject = null;
     }
   }, [snapshot.localVideoTrack]);
+
+  useEffect(() => {
+    const el = localScreenRef.current;
+    if (!el) return;
+    if (snapshot.localScreenTrack) {
+      el.srcObject = new MediaStream([snapshot.localScreenTrack]);
+      void el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
+  }, [snapshot.localScreenTrack]);
 
   useEffect(() => {
     const prev = monitorCleanupsRef.current.get("local");
@@ -126,17 +163,21 @@ export function ClientDemoPage() {
     if (decoded) {
       setRoomOrInviteInput(decoded.roomId);
       setTokenInput(decoded.token);
-      const claims = parseJwtClaims(decoded.token);
-      if (claims?.display_name && !displayNameInput) {
-        setDisplayNameInput(claims.display_name);
+      if (decoded.providerUrl) {
+        setProviderUrlInput(decoded.providerUrl);
+      }
+      const identity = getTokenIdentity(parseJwtClaims(decoded.token));
+      if (identity.displayName && !displayNameInput) {
+        setDisplayNameInput(identity.displayName);
       }
     }
   };
 
   const handleCheckMic = useCallback(async () => {
     setUiError(null);
-    await engine.probeMicrophonePermission();
-  }, [engine]);
+    const ok = await engine.probeMicrophonePermission(selectedMicId || undefined);
+    if (ok) await refreshDevices();
+  }, [engine, selectedMicId, refreshDevices]);
 
   const handleJoin = async (e: FormEvent) => {
     e.preventDefault();
@@ -144,12 +185,16 @@ export function ClientDemoPage() {
 
     let resolvedRoomId = roomOrInviteInput.trim();
     let resolvedToken = tokenInput.trim();
-    const resolvedUrl = providerUrlInput.trim();
+    let resolvedUrl = providerUrlInput.trim();
 
     const maybeInvite = decodeInviteCode(resolvedRoomId);
     if (maybeInvite) {
       resolvedRoomId = maybeInvite.roomId;
       resolvedToken = maybeInvite.token;
+      if (maybeInvite.providerUrl) {
+        resolvedUrl = maybeInvite.providerUrl;
+        setProviderUrlInput(maybeInvite.providerUrl);
+      }
     }
 
     if (!resolvedRoomId) {
@@ -172,12 +217,34 @@ export function ClientDemoPage() {
         roomId: resolvedRoomId,
         token: resolvedToken,
         autoEnableMic: true,
-        autoEnableCamera: false
+        autoEnableCamera: false,
+        micDeviceId: selectedMicId || undefined,
+        cameraDeviceId: selectedCamId || undefined
       });
+      await refreshDevices();
     } catch (err) {
       setUiError(err instanceof Error ? err.message : "Unable to join room.");
     } finally {
       setJoining(false);
+    }
+  };
+
+  const handleToggleScreenShare = async () => {
+    setUiError(null);
+    try {
+      await engine.setScreenShareEnabled(!snapshot.screenShareEnabled);
+    } catch (err) {
+      setUiError(err instanceof Error ? err.message : "Screen sharing permission denied or unavailable.");
+    }
+  };
+
+  const handleToggleCamera = async () => {
+    setUiError(null);
+    try {
+      await engine.setCameraEnabled(!snapshot.cameraEnabled, selectedCamId || undefined);
+      await refreshDevices();
+    } catch (err) {
+      setUiError(err instanceof Error ? err.message : "Camera permission denied or unavailable.");
     }
   };
 
@@ -191,9 +258,10 @@ export function ClientDemoPage() {
     setAutoplayBlocked(false);
   };
 
-  const inCall = snapshot.wsState === "connected";
+  const inCall = snapshot.wsState === "connected" || snapshot.wsState === "reconnecting";
   const micStatus = snapshot.diagnostics.micPermission;
   const activeError = uiError ?? snapshot.errorMessage;
+  const prefilledFromInvite = Boolean(initialRoomId && initialToken && initialUrl);
 
   return (
     <div className="flex min-h-screen flex-col bg-[#09090b] text-[#f4f4f6]">
@@ -228,6 +296,14 @@ export function ClientDemoPage() {
                 LiveKit Cloud. Enter your room credentials below to join.
               </p>
             </div>
+
+            {prefilledFromInvite && (
+              <div className="mb-5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
+                Invitation loaded from link
+                {initialIdentity.displayName ? ` for ${initialIdentity.displayName}` : ""}. No
+                developer login is required — click Join Room to connect.
+              </div>
+            )}
 
             {activeError && (
               <div className="mb-5" data-testid="demo-error">
@@ -323,14 +399,23 @@ export function ClientDemoPage() {
                   </span>
                 </p>
               </div>
-              <Badge tone="success" data-testid="demo-call-status">
-                <StatusDot tone="success" />
-                Connected
+              <Badge
+                tone={snapshot.wsState === "reconnecting" ? "warning" : "success"}
+                data-testid="demo-call-status"
+              >
+                <StatusDot tone={snapshot.wsState === "reconnecting" ? "warning" : "success"} />
+                {snapshot.wsState === "reconnecting" ? "Reconnecting..." : "Connected"}
               </Badge>
             </div>
 
+            {snapshot.wsState === "reconnecting" && (
+              <div className="mb-4 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+                Connection interrupted — reconnecting to LiveKit Cloud automatically...
+              </div>
+            )}
+
             {activeError && (
-              <div className="mb-4">
+              <div className="mb-4" data-testid="demo-call-error">
                 <ErrorBanner message={activeError} onDismiss={() => setUiError(null)} />
               </div>
             )}
@@ -349,6 +434,7 @@ export function ClientDemoPage() {
               <div className="relative aspect-video overflow-hidden rounded-lg border border-white/10 bg-zinc-950">
                 <video
                   ref={localVideoRef}
+                  data-testid="demo-local-video"
                   autoPlay
                   muted
                   playsInline
@@ -359,16 +445,37 @@ export function ClientDemoPage() {
                     Camera Off (You)
                   </div>
                 )}
+                <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
+                  {snapshot.localDisplayName ?? (displayNameInput || "You")} (local camera)
+                </span>
               </div>
+              {snapshot.localScreenTrack && (
+                <div className="relative aspect-video overflow-hidden rounded-lg border border-violet-500/40 bg-zinc-950">
+                  <video
+                    ref={localScreenRef}
+                    data-testid="demo-local-screen"
+                    autoPlay
+                    muted
+                    playsInline
+                    className="h-full w-full object-contain"
+                  />
+                  <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-violet-200">
+                    Your screen share
+                  </span>
+                </div>
+              )}
               {snapshot.remoteVideoStreams.map((v) => (
                 <div
                   key={`${v.participantId}-${v.source}`}
+                  data-testid={`demo-remote-video-${v.source}`}
                   className="relative aspect-video overflow-hidden rounded-lg border border-white/10 bg-zinc-950"
                 >
                   <video
                     autoPlay
                     playsInline
-                    className="h-full w-full object-cover"
+                    className={`h-full w-full ${
+                      v.source === "screen_share" ? "object-contain" : "object-cover"
+                    }`}
                     ref={(el) => {
                       if (el && el.srcObject !== v.stream) el.srcObject = v.stream;
                     }}
@@ -378,6 +485,53 @@ export function ClientDemoPage() {
                   </span>
                 </div>
               ))}
+            </div>
+
+            <div className="mb-6 grid gap-3 sm:grid-cols-2">
+              <label className="block space-y-1 text-xs text-zinc-400">
+                <span>Microphone Device</span>
+                <select
+                  value={selectedMicId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedMicId(id);
+                    if (id) void engine.switchInputDevice(id);
+                  }}
+                  className="w-full rounded-md border border-white/10 bg-[#0b0c10] px-3 py-2 text-xs text-zinc-100"
+                >
+                  {audioInputs.length === 0 ? (
+                    <option value="">Default Microphone</option>
+                  ) : (
+                    audioInputs.map((d, i) => (
+                      <option key={d.deviceId || i} value={d.deviceId}>
+                        {d.label || `Microphone ${i + 1}`}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </label>
+              <label className="block space-y-1 text-xs text-zinc-400">
+                <span>Camera Device</span>
+                <select
+                  value={selectedCamId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedCamId(id);
+                    if (id) void engine.switchVideoDevice(id);
+                  }}
+                  className="w-full rounded-md border border-white/10 bg-[#0b0c10] px-3 py-2 text-xs text-zinc-100"
+                >
+                  {videoInputs.length === 0 ? (
+                    <option value="">Default Camera</option>
+                  ) : (
+                    videoInputs.map((d, i) => (
+                      <option key={d.deviceId || i} value={d.deviceId}>
+                        {d.label || `Camera ${i + 1}`}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </label>
             </div>
 
             <div className="mb-6 space-y-2.5" data-testid="demo-participants">
@@ -419,6 +573,7 @@ export function ClientDemoPage() {
 
             <div className="flex flex-wrap items-center justify-center gap-3 border-t border-white/[0.07] pt-5">
               <Button
+                data-testid="demo-mic-btn"
                 variant={snapshot.isMuted ? "primary" : "secondary"}
                 onClick={() => void engine.setMuted(!snapshot.isMuted)}
               >
@@ -427,8 +582,9 @@ export function ClientDemoPage() {
               </Button>
 
               <Button
+                data-testid="demo-cam-btn"
                 variant={snapshot.cameraEnabled ? "secondary" : "primary"}
-                onClick={() => void engine.setCameraEnabled(!snapshot.cameraEnabled)}
+                onClick={() => void handleToggleCamera()}
               >
                 {snapshot.cameraEnabled ? (
                   <Video className="h-4 w-4" />
@@ -438,7 +594,24 @@ export function ClientDemoPage() {
                 {snapshot.cameraEnabled ? "Stop Camera" : "Start Camera"}
               </Button>
 
-              <Button variant="danger" onClick={() => void handleLeave()}>
+              <Button
+                data-testid="demo-screen-btn"
+                variant={snapshot.screenShareEnabled ? "primary" : "secondary"}
+                onClick={() => void handleToggleScreenShare()}
+              >
+                {snapshot.screenShareEnabled ? (
+                  <MonitorOff className="h-4 w-4" />
+                ) : (
+                  <Monitor className="h-4 w-4" />
+                )}
+                {snapshot.screenShareEnabled ? "Stop Share" : "Share Screen"}
+              </Button>
+
+              <Button
+                data-testid="demo-leave-btn"
+                variant="danger"
+                onClick={() => void handleLeave()}
+              >
                 <PhoneOff className="h-4 w-4" />
                 Leave Room
               </Button>

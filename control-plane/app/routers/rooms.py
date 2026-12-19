@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.audit import record_audit_log
@@ -170,6 +171,7 @@ def _to_participant_response(p: Participant) -> ParticipantResponse:
         project_id=p.project_id,
         room_id=p.room_id,
         external_user_id=p.external_user_id,
+        provider_participant_id=p.provider_participant_id,
         display_name=p.display_name,
         participant_type=p.participant_type,
         permissions=ParticipantPermissions.from_stored(p.permissions),
@@ -397,6 +399,7 @@ def _issue_participant_token(
     payload: RoomJoinRequest,
     ctx: AuthContext,
     request: Request,
+    allow_existing: bool = False,
 ) -> RoomJoinResponse:
     if room.status != "active":
         raise HTTPException(
@@ -448,7 +451,18 @@ def _issue_participant_token(
         )
     )
 
+    is_refresh = False
     if existing_participant is not None:
+        if not allow_existing:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Participant ID '{ext_user_id}' already has an {existing_participant.status} "
+                    f"session in this room. Use a unique participant_id for each independent user, "
+                    f"or pass reconnect=true / call POST /v1/rooms/{room.id}/tokens to refresh this "
+                    f"participant's token."
+                ),
+            )
         joined_others = int(
             db.scalar(
                 select(func.count(Participant.id)).where(
@@ -472,8 +486,10 @@ def _issue_participant_token(
             existing_participant.provider_participant_id = generate_opaque_provider_identity(
                 existing_participant.id
             )
+        # Only revoke tokens belonging to this exact participant — never other participants.
         revoke_room_tokens(db, room.id, participant_id=existing_participant.id)
         participant = existing_participant
+        is_refresh = True
     else:
         joined_count = int(
             db.scalar(
@@ -518,7 +534,17 @@ def _issue_participant_token(
             status="invited",
         )
         db.add(participant)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Participant ID '{ext_user_id}' was just registered concurrently in this room. "
+                    f"Use a unique participant_id for each independent user."
+                ),
+            ) from exc
 
     settings = get_settings()
     provider_room_name = room.provider_room_name or generate_provider_room_name(room.project_id, room.id)
@@ -581,6 +607,7 @@ def _issue_participant_token(
             "token_id": str(token_row.id),
             "provider": token_result.provider_name,
             "simulated": token_result.simulated,
+            "is_refresh": is_refresh,
             "can_publish_audio": effective_permissions.can_publish_audio,
             "can_publish_video": effective_permissions.can_publish_video,
             "can_share_screen": effective_permissions.can_share_screen,
@@ -619,7 +646,14 @@ def join_room(
     db: Session = Depends(get_db),
 ) -> RoomJoinResponse:
     room = _authorize_room_access(db, ctx, room_id, for_update=True)
-    return _issue_participant_token(db=db, room=room, payload=payload, ctx=ctx, request=request)
+    return _issue_participant_token(
+        db=db,
+        room=room,
+        payload=payload,
+        ctx=ctx,
+        request=request,
+        allow_existing=payload.reconnect,
+    )
 
 
 @router.post(
@@ -636,7 +670,14 @@ def mint_room_token(
 ) -> RoomJoinResponse:
     """Issues or refreshes a short-lived least-privilege participant token for a room."""
     room = _authorize_room_access(db, ctx, room_id, for_update=True)
-    return _issue_participant_token(db=db, room=room, payload=payload, ctx=ctx, request=request)
+    return _issue_participant_token(
+        db=db,
+        room=room,
+        payload=payload,
+        ctx=ctx,
+        request=request,
+        allow_existing=True,
+    )
 
 
 @router.post("/{room_id}/tokens/{token_id}/revoke", response_model=TokenRevokeResponse)

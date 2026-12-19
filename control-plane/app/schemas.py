@@ -216,6 +216,21 @@ class RoomJoinRequest(BaseModel):
     participant_type: str = Field(default="human", pattern="^(human|ai_agent|sip)$")
     permissions: ParticipantPermissions | None = None
     token_ttl_seconds: int = Field(default=900, ge=60, le=3600)
+    reconnect: bool = Field(
+        default=False,
+        description=(
+            "Set true only when intentionally refreshing/reconnecting an existing participant "
+            "with the same participant_id. New participants must supply a unique participant_id."
+        ),
+    )
+
+    @field_validator("participant_id")
+    @classmethod
+    def validate_participant_id(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("participant_id cannot be empty or whitespace")
+        return cleaned
 
 
 class RoomJoinResponse(BaseModel):
@@ -262,6 +277,7 @@ class ParticipantResponse(BaseModel):
     project_id: uuid.UUID
     room_id: uuid.UUID
     external_user_id: str
+    provider_participant_id: str | None = None
     display_name: str
     participant_type: str
     permissions: ParticipantPermissions

@@ -130,7 +130,7 @@ export function ParticipantsPage() {
         <EmptyState
           icon={<Users className="h-5 w-5" />}
           title="No participants match this filter"
-          description="Mint a room access token in Rooms or join via the Live Voice Playground."
+          description="Mint a room access token in Rooms or join via the Live Media Playground."
         />
       ) : (
         <Card className="overflow-hidden">
@@ -140,8 +140,10 @@ export function ParticipantsPage() {
                 <tr>
                   <th className="px-5 py-3 font-medium">Display Name</th>
                   <th className="px-5 py-3 font-medium">External ID</th>
+                  <th className="px-5 py-3 font-medium">LiveKit Identity</th>
                   <th className="px-5 py-3 font-medium">Type</th>
                   <th className="px-5 py-3 font-medium">Status</th>
+                  <th className="px-5 py-3 font-medium">Media</th>
                   <th className="px-5 py-3 font-medium">Permissions</th>
                   <th className="px-5 py-3 font-medium">Joined / Left</th>
                   <th className="px-5 py-3 text-right font-medium">Actions</th>
@@ -153,6 +155,9 @@ export function ParticipantsPage() {
                     <td className="px-5 py-3 font-medium text-zinc-100">{p.display_name}</td>
                     <td className="px-5 py-3 font-mono text-[11px] text-zinc-400">
                       {p.external_user_id}
+                    </td>
+                    <td className="px-5 py-3 font-mono text-[10px] text-zinc-500">
+                      {p.provider_participant_id ? `${p.provider_participant_id.slice(0, 12)}…` : "—"}
                     </td>
                     <td className="px-5 py-3 text-zinc-300">{p.participant_type}</td>
                     <td className="px-5 py-3">
@@ -167,6 +172,11 @@ export function ParticipantsPage() {
                       >
                         {p.status}
                       </Badge>
+                    </td>
+                    <td className="px-5 py-3 font-mono text-[10px] text-zinc-400">
+                      {(p.published_media_types ?? []).length > 0
+                        ? (p.published_media_types ?? []).join(", ")
+                        : "—"}
                     </td>
                     <td className="px-5 py-3 font-mono text-[10px] text-zinc-400">
                       {[

@@ -27,7 +27,20 @@ import {
 import { ApiError } from "../../services/api/client";
 import { roomsApi } from "../../services/api/endpoints";
 import type { RoomJoinResponse } from "../../types/api";
-import { encodeInviteCode, formatDateTime } from "../../utils/format";
+import {
+  encodeInviteCode,
+  formatDateTime,
+  generateParticipantId,
+  getTokenIdentity,
+  parseJwtClaims
+} from "../../utils/format";
+
+function nextParticipantLabel(index: number): string {
+  if (index >= 0 && index < 26) {
+    return `Participant ${String.fromCharCode(65 + index)}`;
+  }
+  return `Participant ${index + 1}`;
+}
 
 export function RoomDetailPage() {
   const { roomId = "" } = useParams();
@@ -35,13 +48,14 @@ export function RoomDetailPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const [participantId, setParticipantId] = useState(
-    `dev_${Math.random().toString(36).slice(2, 6)}`
-  );
+  const [mintMode, setMintMode] = useState<"new" | "refresh">("new");
+  const [mintCount, setMintCount] = useState(0);
+  const [participantId, setParticipantId] = useState(() => generateParticipantId("peer"));
   const [displayName, setDisplayName] = useState("Participant A");
   const [participantType, setParticipantType] = useState<"human" | "ai_agent" | "sip">("human");
-  const [tokenTtl, setTokenTtl] = useState(3600);
+  const [tokenTtl, setTokenTtl] = useState(900);
   const [mintedJoin, setMintedJoin] = useState<RoomJoinResponse | null>(null);
+  const [issuedHistory, setIssuedHistory] = useState<RoomJoinResponse[]>([]);
 
   const [banUserId, setBanUserId] = useState("");
   const [banReason, setBanReason] = useState("");
@@ -79,17 +93,38 @@ export function RoomDetailPage() {
   };
 
   const joinMutation = useMutation({
-    mutationFn: () =>
-      roomsApi.join(token!, roomId, {
+    mutationFn: () => {
+      const clampedTtl = Math.min(3600, Math.max(60, Number(tokenTtl) || 900));
+      const payload = {
         participant_id: participantId.trim(),
         display_name: displayName.trim(),
         participant_type: participantType,
-        token_ttl_seconds: Number(tokenTtl)
-      }),
+        token_ttl_seconds: clampedTtl
+      };
+      return mintMode === "refresh"
+        ? roomsApi.mintToken(token!, roomId, payload)
+        : roomsApi.join(token!, roomId, { ...payload, reconnect: false });
+    },
     onSuccess: (res) => {
       setActionError(null);
       setMintedJoin(res);
-      setActionSuccess(`Minted signed room token for ${res.display_name}.`);
+      setIssuedHistory((prev) => [
+        res,
+        ...prev.filter((item) => item.external_user_id !== res.external_user_id)
+      ]);
+      if (mintMode === "new") {
+        const nextIdx = mintCount + 1;
+        setMintCount(nextIdx);
+        setParticipantId(generateParticipantId("peer"));
+        setDisplayName(nextParticipantLabel(nextIdx));
+        setActionSuccess(
+          `Minted independent token for ${res.display_name} (${res.external_user_id}). Next participant ID rotated automatically so existing users are never disconnected.`
+        );
+      } else {
+        setActionSuccess(
+          `Refreshed token for existing participant ${res.display_name} (${res.external_user_id}). Other participants remain connected.`
+        );
+      }
       refreshAll();
     },
     onError: (err) => {
@@ -199,14 +234,27 @@ export function RoomDetailPage() {
     );
   }
 
-  const inviteCode = mintedJoin ? encodeInviteCode(mintedJoin.room_id, mintedJoin.token) : "";
-  const demoUrl = mintedJoin
-    ? `${window.location.origin}/demo?roomId=${encodeURIComponent(
-        mintedJoin.room_id
-      )}&url=${encodeURIComponent(mintedJoin.provider_url)}&token=${encodeURIComponent(
-        mintedJoin.token
-      )}`
+  const buildInviteCode = (entry: RoomJoinResponse) =>
+    encodeInviteCode(entry.room_id, entry.token, entry.provider_url);
+  const buildDemoUrl = (entry: RoomJoinResponse) =>
+    `${window.location.origin}/demo?roomId=${encodeURIComponent(
+      entry.room_id
+    )}&url=${encodeURIComponent(entry.provider_url)}&token=${encodeURIComponent(entry.token)}`;
+  const inviteCode = mintedJoin ? buildInviteCode(mintedJoin) : "";
+  const demoUrl = mintedJoin ? buildDemoUrl(mintedJoin) : "";
+  const mintedSub = mintedJoin
+    ? getTokenIdentity(parseJwtClaims(mintedJoin.token)).externalUserId
     : "";
+
+  const handlePrepareRefresh = (extId: string, name: string) => {
+    setMintMode("refresh");
+    setParticipantId(extId);
+    setDisplayName(name);
+    setActionError(null);
+    setActionSuccess(
+      `Ready to refresh token for ${name} (${extId}). Click "Refresh Participant Token" to issue a new token with the same logical identity.`
+    );
+  };
 
   const handleJoinSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -288,19 +336,62 @@ export function RoomDetailPage() {
       <div className="mb-6 grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader
-            title="Issue Participant Room Token (POST /v1/rooms/{id}/join)"
-            description="Mints a signed short-lived room access JWT for Live Voice Playground or Client Demo."
+            title={
+              mintMode === "new"
+                ? "Issue New Participant Token (POST /v1/rooms/{id}/join)"
+                : "Refresh Existing Participant Token (POST /v1/rooms/{id}/tokens)"
+            }
+            description="Every distinct participant needs a unique External Participant ID. After minting, a fresh ID is auto-generated for the next user."
           />
           <form onSubmit={(e) => void handleJoinSubmit(e)} className="space-y-4 p-5">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                data-testid="mint-mode-new"
+                variant={mintMode === "new" ? "primary" : "secondary"}
+                onClick={() => {
+                  setMintMode("new");
+                  setParticipantId(generateParticipantId("peer"));
+                  setDisplayName(nextParticipantLabel(mintCount));
+                }}
+              >
+                New Participant
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                data-testid="mint-mode-refresh"
+                variant={mintMode === "refresh" ? "primary" : "secondary"}
+                onClick={() => setMintMode("refresh")}
+              >
+                Refresh Existing Token
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setMintMode("new");
+                  setParticipantId(generateParticipantId("peer"));
+                }}
+              >
+                <RefreshCw className="h-3 w-3" />
+                Regenerate ID
+              </Button>
+            </div>
+
             <div className="grid gap-3 sm:grid-cols-2">
               <Input
-                label="External Participant ID"
+                label="External Participant ID (must be unique per user)"
+                data-testid="mint-participant-id"
                 value={participantId}
                 onChange={(e) => setParticipantId(e.target.value)}
                 required
               />
               <Input
-                label="Display Name"
+                label="Display Name (public alias, no email/phone)"
+                data-testid="mint-display-name"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 required
@@ -317,10 +408,10 @@ export function RoomDetailPage() {
                 <option value="sip">sip</option>
               </Select>
               <Input
-                label="Token TTL (seconds)"
+                label="Token TTL (60–3600 seconds)"
                 type="number"
                 min={60}
-                max={86400}
+                max={3600}
                 value={tokenTtl}
                 onChange={(e) => setTokenTtl(Number(e.target.value))}
                 required
@@ -331,11 +422,12 @@ export function RoomDetailPage() {
               <Button
                 type="submit"
                 variant="primary"
+                data-testid="mint-token-submit"
                 disabled={room.status !== "active"}
                 loading={joinMutation.isPending}
               >
                 <UserPlus className="h-3.5 w-3.5" />
-                Mint Room Access Token
+                {mintMode === "refresh" ? "Refresh Participant Token" : "Mint Room Access Token"}
               </Button>
               {mintedJoin && (
                 <>
@@ -355,7 +447,7 @@ export function RoomDetailPage() {
                     }
                   >
                     <Mic className="h-3.5 w-3.5 text-violet-400" />
-                    Launch in Voice Playground
+                    Launch in Live Media Playground
                   </Button>
                   <Button
                     type="button"
@@ -370,17 +462,23 @@ export function RoomDetailPage() {
             </div>
 
             {mintedJoin && (
-              <div className="space-y-3 rounded-md border border-white/10 bg-[#0b0c10] p-3.5 text-xs">
-                <div className="flex items-center justify-between">
+              <div
+                data-testid="minted-token-panel"
+                className="space-y-3 rounded-md border border-white/10 bg-[#0b0c10] p-3.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium text-emerald-400">
-                    Token Issued for {mintedJoin.display_name} ({mintedJoin.external_user_id})
+                    Latest Token: {mintedJoin.display_name} ({mintedJoin.external_user_id}
+                    {mintedSub ? ` · sub ${mintedSub.slice(0, 12)}…` : ""})
                   </span>
                   <span className="text-[11px] text-zinc-500">
                     Expires {formatDateTime(mintedJoin.expires_at)}
                   </span>
                 </div>
                 <div className="space-y-1.5">
-                  <div className="text-[11px] text-zinc-400">Client Demo Invitation Code (zero developer secrets):</div>
+                  <div className="text-[11px] text-zinc-400">
+                    Client Demo Invitation Code (includes Room ID + LiveKit URL + Token, zero dev secrets):
+                  </div>
                   <div className="flex items-center justify-between gap-2 rounded border border-white/[0.07] bg-[#121318] px-2.5 py-1.5">
                     <code className="truncate font-mono text-[11px] text-zinc-200">{inviteCode}</code>
                     <CopyButton value={inviteCode} label="Copy Invite Code" />
@@ -402,6 +500,33 @@ export function RoomDetailPage() {
                     <CopyButton value={mintedJoin.token} label="Copy Token" />
                   </div>
                 </div>
+
+                {issuedHistory.length > 1 && (
+                  <div className="border-t border-white/[0.07] pt-3">
+                    <div className="mb-2 text-[11px] font-medium text-zinc-400">
+                      Issued Invitations This Session ({issuedHistory.length} distinct participants)
+                    </div>
+                    <div className="space-y-1.5">
+                      {issuedHistory.map((item) => (
+                        <div
+                          key={item.token_id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-white/[0.06] bg-[#121318] px-2.5 py-1.5"
+                        >
+                          <div className="font-mono text-[11px] text-zinc-300">
+                            <span className="font-sans font-medium text-white">
+                              {item.display_name}
+                            </span>{" "}
+                            · {item.external_user_id}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <CopyButton value={buildInviteCode(item)} label="Invite" />
+                            <CopyButton value={buildDemoUrl(item)} label="Link" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </form>
@@ -482,11 +607,23 @@ export function RoomDetailPage() {
                     </div>
                     <div className="font-mono text-[11px] text-zinc-500">
                       {p.external_user_id} · {p.participant_type}
+                      {p.provider_participant_id ? ` · ${p.provider_participant_id.slice(0, 12)}…` : ""}
+                      {(p.published_media_types ?? []).length > 0
+                        ? ` · media: ${(p.published_media_types ?? []).join(", ")}`
+                        : ""}
                     </div>
                   </div>
 
                   {p.status !== "left" && (
                     <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => handlePrepareRefresh(p.external_user_id, p.display_name)}
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        Refresh Token
+                      </Button>
                       <Button
                         size="sm"
                         variant="secondary"
@@ -497,6 +634,7 @@ export function RoomDetailPage() {
                       <Button
                         size="sm"
                         variant="danger"
+                        data-testid={`kick-participant-${p.external_user_id}`}
                         onClick={() => kickMutation.mutate(p.id)}
                       >
                         <UserMinus className="h-3.5 w-3.5" />

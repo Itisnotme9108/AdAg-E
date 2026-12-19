@@ -63,8 +63,37 @@ export interface RoomTokenClaims {
   room_id?: string;
   display_name?: string;
   external_user_id?: string;
+  sub?: string;
+  name?: string;
+  video?: {
+    room?: string;
+    roomJoin?: boolean;
+    canPublish?: boolean;
+    canSubscribe?: boolean;
+    canPublishSources?: string[];
+  };
   exp?: number;
   type?: string;
+}
+
+export function getTokenIdentity(claims: RoomTokenClaims | null | undefined): {
+  roomId: string;
+  displayName: string;
+  externalUserId: string;
+} {
+  return {
+    roomId: claims?.room_id ?? claims?.video?.room ?? "",
+    displayName: claims?.display_name ?? claims?.name ?? "",
+    externalUserId: claims?.external_user_id ?? claims?.sub ?? ""
+  };
+}
+
+export function generateParticipantId(prefix = "peer"): string {
+  const rand =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().replace(/-/g, "").slice(0, 10)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  return `${prefix}_${rand}`;
 }
 
 export function parseJwtClaims(token: string): RoomTokenClaims | null {
@@ -86,8 +115,10 @@ export function isJwtExpired(token: string, skewSeconds = 10): boolean {
   return Date.now() >= (claims.exp - skewSeconds) * 1000;
 }
 
-export function encodeInviteCode(roomId: string, token: string): string {
-  const payload = JSON.stringify({ roomId, token });
+export function encodeInviteCode(roomId: string, token: string, providerUrl?: string): string {
+  const payload = JSON.stringify(
+    providerUrl ? { roomId, token, providerUrl } : { roomId, token }
+  );
   const bytes = new TextEncoder().encode(payload);
   let binary = "";
   for (const b of bytes) {
@@ -96,7 +127,9 @@ export function encodeInviteCode(roomId: string, token: string): string {
   return `yv_inv_${btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
 }
 
-export function decodeInviteCode(input: string): { roomId: string; token: string } | null {
+export function decodeInviteCode(
+  input: string
+): { roomId: string; token: string; providerUrl?: string } | null {
   const trimmed = input.trim();
   if (!trimmed.startsWith("yv_inv_")) return null;
   try {
@@ -110,9 +143,14 @@ export function decodeInviteCode(input: string): { roomId: string; token: string
     const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {
       roomId?: string;
       token?: string;
+      providerUrl?: string;
     };
     if (parsed.roomId && parsed.token) {
-      return { roomId: parsed.roomId, token: parsed.token };
+      return {
+        roomId: parsed.roomId,
+        token: parsed.token,
+        ...(parsed.providerUrl ? { providerUrl: parsed.providerUrl } : {})
+      };
     }
     return null;
   } catch {

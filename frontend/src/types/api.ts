@@ -128,6 +128,7 @@ export interface RoomJoinPayload {
   participant_type?: "human" | "ai_agent" | "sip";
   permissions?: ParticipantPermissions;
   token_ttl_seconds?: number;
+  reconnect?: boolean;
 }
 
 export interface RoomJoinResponse {
@@ -161,9 +162,11 @@ export interface Participant {
   project_id: string;
   room_id: string;
   external_user_id: string;
+  provider_participant_id?: string | null;
   display_name: string;
   participant_type: string;
   permissions: ParticipantPermissions;
+  published_media_types?: string[];
   status: "invited" | "joined" | "left" | string;
   joined_at: string | null;
   left_at: string | null;

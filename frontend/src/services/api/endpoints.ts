@@ -145,6 +145,13 @@ export const roomsApi = {
       body: payload
     });
   },
+  mintToken(token: string, roomId: string, payload: RoomJoinPayload) {
+    return apiRequest<RoomJoinResponse>(`/v1/rooms/${roomId}/tokens`, {
+      method: "POST",
+      token,
+      body: payload
+    });
+  },
   leave(token: string, roomId: string, payload: { participant_id?: string; external_user_id?: string }) {
     return apiRequest<Room>(`/v1/rooms/${roomId}/leave`, {
       method: "POST",

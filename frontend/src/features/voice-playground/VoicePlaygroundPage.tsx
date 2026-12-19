@@ -12,12 +12,13 @@ import {
   Radio,
   Settings2,
   Trash2,
+  UserMinus,
   UserPlus,
   Users,
   Volume2,
   VolumeX
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { useMediaSession } from "../../app/MediaSessionContext";
@@ -39,7 +40,13 @@ import {
 import { ApiError } from "../../services/api/client";
 import { agentsApi, projectsApi, roomsApi } from "../../services/api/endpoints";
 import type { AgentConfig, AgentSession } from "../../types/api";
-import { formatBytes, parseJwtClaims } from "../../utils/format";
+import {
+  encodeInviteCode,
+  formatBytes,
+  generateParticipantId,
+  getTokenIdentity,
+  parseJwtClaims
+} from "../../utils/format";
 import { AIConfigDrawer } from "./AIConfigDrawer";
 import { AIConversationPanel, type ConversationMessage } from "./AIConversationPanel";
 import { AudioWaveform } from "./AudioWaveform";
@@ -112,13 +119,18 @@ export function VoicePlaygroundPage() {
   const [participantName, setParticipantName] = useState("Developer Host");
   const [peerBName, setPeerBName] = useState("Participant B");
   const [peerBUrl, setPeerBUrl] = useState("");
+  const [peerBDemoUrl, setPeerBDemoUrl] = useState("");
+  const [peerBInviteCode, setPeerBInviteCode] = useState("");
   const [peerBToken, setPeerBToken] = useState("");
+  const [peerBCounter, setPeerBCounter] = useState(2);
   const [provisionBusy, setProvisionBusy] = useState(false);
   const [callBusy, setCallBusy] = useState(false);
   const [uiError, setUiError] = useState<string | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const localScreenRef = useRef<HTMLVideoElement | null>(null);
 
   // Two-user helper & inspector panel state
-  const [showPeerLab, setShowPeerLab] = useState(false);
+  const [showPeerLab, setShowPeerLab] = useState(true);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
 
   // AI participant drawer & actions
@@ -236,8 +248,31 @@ export function VoicePlaygroundPage() {
     return merged;
   }, [activeAgent, transcriptsQuery.data, snapshot.aiTranscripts, participantName]);
 
-  const isJoined = snapshot.wsState === "connected";
+  const isJoined = snapshot.wsState === "connected" || snapshot.wsState === "reconnecting";
   const tokenClaims = roomTokenInput ? parseJwtClaims(roomTokenInput) : null;
+  const tokenIdentity = getTokenIdentity(tokenClaims);
+
+  useEffect(() => {
+    const el = localVideoRef.current;
+    if (!el) return;
+    if (snapshot.localVideoTrack) {
+      el.srcObject = new MediaStream([snapshot.localVideoTrack]);
+      void el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
+  }, [snapshot.localVideoTrack]);
+
+  useEffect(() => {
+    const el = localScreenRef.current;
+    if (!el) return;
+    if (snapshot.localScreenTrack) {
+      el.srcObject = new MediaStream([snapshot.localScreenTrack]);
+      void el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
+  }, [snapshot.localScreenTrack]);
 
   const handleCreateAndMintA = async () => {
     if (!authToken || !projectId) {
@@ -267,7 +302,7 @@ export function VoicePlaygroundPage() {
       });
       setRoomIdInput(room.id);
       const join = await roomsApi.join(authToken, room.id, {
-        participant_id: `peer_a_${Math.random().toString(36).slice(2, 7)}`,
+        participant_id: generateParticipantId("peer_a"),
         display_name: participantName.trim() || "Developer Host",
         participant_type: "human"
       });
@@ -290,22 +325,27 @@ export function VoicePlaygroundPage() {
     setUiError(null);
     try {
       const displayName = isPeerB
-        ? peerBName.trim() || "Participant B"
+        ? peerBName.trim() || `Participant ${peerBCounter}`
         : participantName.trim() || "Developer Host";
       const join = await roomsApi.join(authToken, roomIdInput.trim(), {
-        participant_id: `${isPeerB ? "peer_b" : "peer_a"}_${Math.random()
-          .toString(36)
-          .slice(2, 7)}`,
+        participant_id: generateParticipantId(isPeerB ? "peer_extra" : "peer_host"),
         display_name: displayName,
         participant_type: "human"
       });
 
       if (isPeerB) {
         setPeerBToken(join.token);
-        const tabUrl = `${window.location.origin}/tools/voice-playground?roomId=${encodeURIComponent(
-          join.room_id
-        )}&url=${encodeURIComponent(join.provider_url)}&token=${encodeURIComponent(join.token)}`;
-        setPeerBUrl(tabUrl);
+        const query = `roomId=${encodeURIComponent(join.room_id)}&url=${encodeURIComponent(
+          join.provider_url
+        )}&token=${encodeURIComponent(join.token)}`;
+        setPeerBUrl(`${window.location.origin}/tools/voice-playground?${query}`);
+        setPeerBDemoUrl(`${window.location.origin}/demo?${query}`);
+        setPeerBInviteCode(encodeInviteCode(join.room_id, join.token, join.provider_url));
+        const nextCount = peerBCounter + 1;
+        setPeerBCounter(nextCount);
+        setPeerBName(
+          nextCount <= 26 ? `Participant ${String.fromCharCode(64 + nextCount)}` : `Participant ${nextCount}`
+        );
       } else {
         setRoomTokenInput(join.token);
         setProviderUrlInput(join.provider_url);
@@ -314,6 +354,21 @@ export function VoicePlaygroundPage() {
       setUiError(err instanceof ApiError ? err.message : "Failed to mint room access token");
     } finally {
       setProvisionBusy(false);
+    }
+  };
+
+  const handleKickHuman = async (providerIdentity: string) => {
+    if (!authToken || !effectiveRoomId) return;
+    setUiError(null);
+    try {
+      await roomsApi.kickParticipant(
+        authToken,
+        effectiveRoomId,
+        providerIdentity,
+        "kicked_from_playground"
+      );
+    } catch (err) {
+      setUiError(err instanceof ApiError ? err.message : "Failed to remove participant");
     }
   };
 
@@ -473,8 +528,8 @@ export function VoicePlaygroundPage() {
   return (
     <div>
       <PageHeader
-        title="AI Voice Playground"
-        description="Real-time WebRTC voice rooms with configurable server-side AI participants, live conversation transcripts, and transport diagnostics."
+        title="Live Media & AI Playground"
+        description="Real-time LiveKit Cloud audio, video, and screen-sharing rooms with configurable AI participants, live transcripts, and transport diagnostics."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={snapshot.wsState === "connected" ? "success" : "neutral"}>
@@ -504,6 +559,12 @@ export function VoicePlaygroundPage() {
       {effectiveError && (
         <div className="mb-4" data-testid="voice-error-banner">
           <ErrorBanner message={effectiveError} onDismiss={() => setUiError(null)} />
+        </div>
+      )}
+
+      {snapshot.wsState === "reconnecting" && (
+        <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          Connection interrupted — reconnecting to LiveKit Cloud automatically...
         </div>
       )}
 
@@ -609,11 +670,11 @@ export function VoicePlaygroundPage() {
                 />
               </label>
 
-              {tokenClaims?.display_name && (
+              {tokenIdentity.displayName && (
                 <div className="text-[11px] text-zinc-400">
                   Token identity:{" "}
-                  <span className="font-medium text-zinc-200">{tokenClaims.display_name}</span> (
-                  <span className="font-mono">{tokenClaims.external_user_id}</span>)
+                  <span className="font-medium text-zinc-200">{tokenIdentity.displayName}</span> (
+                  <span className="font-mono">{tokenIdentity.externalUserId}</span>)
                 </div>
               )}
 
@@ -651,7 +712,7 @@ export function VoicePlaygroundPage() {
                       onClick={() => void handleJoinCall()}
                     >
                       <Radio className="h-3.5 w-3.5" />
-                      Join Voice Room
+                      Join Media Room
                     </Button>
                   ) : (
                     <>
@@ -723,6 +784,72 @@ export function VoicePlaygroundPage() {
               </div>
             </div>
           </Card>
+
+          {/* Live Video & Screen-Share Stage */}
+          {isJoined && (
+            <Card>
+              <CardHeader
+                title="Live Video & Screen Share Stage"
+                description="Local camera/screen preview and subscribed remote video tracks."
+              />
+              <div className="grid gap-3 p-5 sm:grid-cols-2">
+                <div className="relative aspect-video overflow-hidden rounded-lg border border-white/10 bg-zinc-950">
+                  <video
+                    ref={localVideoRef}
+                    data-testid="vp-local-video"
+                    autoPlay
+                    muted
+                    playsInline
+                    className="h-full w-full object-cover"
+                  />
+                  {!snapshot.cameraEnabled && (
+                    <div className="absolute inset-0 flex items-center justify-center text-xs text-zinc-500">
+                      Local camera off
+                    </div>
+                  )}
+                  <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
+                    {snapshot.localDisplayName ?? (participantName || "You")} (local camera)
+                  </span>
+                </div>
+                {snapshot.localScreenTrack && (
+                  <div className="relative aspect-video overflow-hidden rounded-lg border border-violet-500/40 bg-zinc-950">
+                    <video
+                      ref={localScreenRef}
+                      data-testid="vp-local-screen"
+                      autoPlay
+                      muted
+                      playsInline
+                      className="h-full w-full object-contain"
+                    />
+                    <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-violet-200">
+                      Your screen share
+                    </span>
+                  </div>
+                )}
+                {snapshot.remoteVideoStreams.map((v) => (
+                  <div
+                    key={`${v.participantId}-${v.source}`}
+                    data-testid={`vp-remote-video-${v.source}`}
+                    className="relative aspect-video overflow-hidden rounded-lg border border-white/10 bg-zinc-950"
+                  >
+                    <video
+                      autoPlay
+                      playsInline
+                      className={`h-full w-full ${
+                        v.source === "screen_share" ? "object-contain" : "object-cover"
+                      }`}
+                      ref={(el) => {
+                        if (el && el.srcObject !== v.stream) el.srcObject = v.stream;
+                      }}
+                    />
+                    <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
+                      {v.displayName} ({v.source})
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
 
           {/* Human & AI Participants Grid */}
           <Card>
@@ -807,6 +934,17 @@ export function VoicePlaygroundPage() {
                             <Badge tone={p.muted ? "warning" : "success"}>
                               {p.muted ? "Muted" : "Live"}
                             </Badge>
+                            {!p.isLocal && authToken && (
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                data-testid={`vp-kick-${p.externalUserId}`}
+                                onClick={() => void handleKickHuman(p.externalUserId)}
+                              >
+                                <UserMinus className="h-3.5 w-3.5" />
+                                Kick
+                              </Button>
+                            )}
                           </div>
                         </div>
                       );
@@ -1014,18 +1152,28 @@ export function VoicePlaygroundPage() {
                 {peerBUrl && (
                   <div className="space-y-2 rounded-md border border-white/10 bg-[#0b0c10] p-3">
                     <div className="font-medium text-emerald-400">
-                      Participant B Session Ready (Independent Tab)
+                      Extra Participant Ready (Unique Identity Issued)
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
                         size="sm"
                         variant="primary"
+                        onClick={() => window.open(peerBDemoUrl, "_blank", "noopener,noreferrer")}
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open Client Demo (No Login)
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
                         onClick={() => window.open(peerBUrl, "_blank", "noopener,noreferrer")}
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
-                        Open Tab B (Voice Playground)
+                        Open Tab (Playground)
                       </Button>
-                      <CopyButton value={peerBToken} label="Copy Token B" />
+                      <CopyButton value={peerBInviteCode} label="Copy Invite Code" />
+                      <CopyButton value={peerBDemoUrl} label="Copy Demo Link" />
+                      <CopyButton value={peerBToken} label="Copy Token" />
                     </div>
                   </div>
                 )}
