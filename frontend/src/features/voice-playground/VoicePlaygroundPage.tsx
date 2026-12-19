@@ -18,11 +18,12 @@ import {
   Volume2,
   VolumeX
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { useMediaSession } from "../../app/MediaSessionContext";
 import { ProjectSelector } from "../../components/ProjectSelector";
+import { VideoGrid } from "../../components/VideoGrid";
 import {
   Badge,
   Button,
@@ -126,8 +127,6 @@ export function VoicePlaygroundPage() {
   const [provisionBusy, setProvisionBusy] = useState(false);
   const [callBusy, setCallBusy] = useState(false);
   const [uiError, setUiError] = useState<string | null>(null);
-  const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const localScreenRef = useRef<HTMLVideoElement | null>(null);
 
   // Two-user helper & inspector panel state
   const [showPeerLab, setShowPeerLab] = useState(true);
@@ -252,28 +251,6 @@ export function VoicePlaygroundPage() {
   const tokenClaims = roomTokenInput ? parseJwtClaims(roomTokenInput) : null;
   const tokenIdentity = getTokenIdentity(tokenClaims);
 
-  useEffect(() => {
-    const el = localVideoRef.current;
-    if (!el) return;
-    if (snapshot.localVideoTrack) {
-      el.srcObject = new MediaStream([snapshot.localVideoTrack]);
-      void el.play().catch(() => {});
-    } else {
-      el.srcObject = null;
-    }
-  }, [snapshot.localVideoTrack]);
-
-  useEffect(() => {
-    const el = localScreenRef.current;
-    if (!el) return;
-    if (snapshot.localScreenTrack) {
-      el.srcObject = new MediaStream([snapshot.localScreenTrack]);
-      void el.play().catch(() => {});
-    } else {
-      el.srcObject = null;
-    }
-  }, [snapshot.localScreenTrack]);
-
   const handleCreateAndMintA = async () => {
     if (!authToken || !projectId) {
       setUiError("Select a project before provisioning a room.");
@@ -385,7 +362,7 @@ export function VoicePlaygroundPage() {
         roomId: roomIdInput.trim(),
         token: roomTokenInput.trim(),
         autoEnableMic: true,
-        autoEnableCamera: false
+        autoEnableCamera: true
       });
     } catch (err) {
       setUiError(err instanceof Error ? err.message : "Failed to join voice room");
@@ -522,7 +499,7 @@ export function VoicePlaygroundPage() {
                 ? "Error"
                 : "Disconnected";
 
-  const effectiveError = uiError ?? snapshot.errorMessage;
+  const effectiveError = uiError ?? snapshot.cameraError ?? snapshot.micError ?? snapshot.errorMessage;
   const diag = snapshot.diagnostics;
 
   return (
@@ -755,10 +732,11 @@ export function VoicePlaygroundPage() {
 
                       <Button
                         size="sm"
+                        data-testid="vp-cam-btn"
                         variant={snapshot.cameraEnabled ? "primary" : "secondary"}
-                        onClick={() => void toggleCamera()}
+                        onClick={() => void toggleCamera().catch((err) => setUiError(err instanceof Error ? err.message : "Camera error"))}
                       >
-                        {snapshot.cameraEnabled ? "Stop Camera" : "Start Camera"}
+                        {snapshot.cameraEnabled ? "Turn Off Camera" : "Turn On Camera"}
                       </Button>
 
                       <Button
@@ -790,63 +768,20 @@ export function VoicePlaygroundPage() {
             <Card>
               <CardHeader
                 title="Live Video & Screen Share Stage"
-                description="Local camera/screen preview and subscribed remote video tracks."
+                description="Synchronized responsive grid for every connected participant and screen share."
               />
-              <div className="grid gap-3 p-5 sm:grid-cols-2">
-                <div className="relative aspect-video overflow-hidden rounded-lg border border-white/10 bg-zinc-950">
-                  <video
-                    ref={localVideoRef}
-                    data-testid="vp-local-video"
-                    autoPlay
-                    muted
-                    playsInline
-                    className="h-full w-full object-cover"
-                  />
-                  {!snapshot.cameraEnabled && (
-                    <div className="absolute inset-0 flex items-center justify-center text-xs text-zinc-500">
-                      Local camera off
-                    </div>
-                  )}
-                  <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
-                    {snapshot.localDisplayName ?? (participantName || "You")} (local camera)
-                  </span>
-                </div>
-                {snapshot.localScreenTrack && (
-                  <div className="relative aspect-video overflow-hidden rounded-lg border border-violet-500/40 bg-zinc-950">
-                    <video
-                      ref={localScreenRef}
-                      data-testid="vp-local-screen"
-                      autoPlay
-                      muted
-                      playsInline
-                      className="h-full w-full object-contain"
-                    />
-                    <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-violet-200">
-                      Your screen share
-                    </span>
-                  </div>
-                )}
-                {snapshot.remoteVideoStreams.map((v) => (
-                  <div
-                    key={`${v.participantId}-${v.source}`}
-                    data-testid={`vp-remote-video-${v.source}`}
-                    className="relative aspect-video overflow-hidden rounded-lg border border-white/10 bg-zinc-950"
-                  >
-                    <video
-                      autoPlay
-                      playsInline
-                      className={`h-full w-full ${
-                        v.source === "screen_share" ? "object-contain" : "object-cover"
-                      }`}
-                      ref={(el) => {
-                        if (el && el.srcObject !== v.stream) el.srcObject = v.stream;
-                      }}
-                    />
-                    <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
-                      {v.displayName} ({v.source})
-                    </span>
-                  </div>
-                ))}
+              <div className="p-5">
+                <VideoGrid
+                  participants={snapshot.participants}
+                  localVideoTrack={snapshot.localVideoTrack}
+                  localLkVideoTrack={snapshot.localLkVideoTrack}
+                  localScreenTrack={snapshot.localScreenTrack}
+                  localLkScreenTrack={snapshot.localLkScreenTrack}
+                  remoteVideoStreams={snapshot.remoteVideoStreams}
+                  localDisplayNameFallback={participantName || "You"}
+                  cameraEnabled={snapshot.cameraEnabled}
+                  testIdPrefix="vp"
+                />
               </div>
             </Card>
           )}

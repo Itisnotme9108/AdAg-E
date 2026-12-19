@@ -192,8 +192,11 @@ test.describe.serial("Phase 2.6 Multi-Participant & Full Console/Demo/Playground
         await expect(peer.page.getByTestId("demo-call-status")).toHaveText(/Connected/i, {
           timeout: 30_000
         });
-        // Enable camera so remote video tracks flow across peers
-        await peer.page.getByTestId("demo-cam-btn").click();
+        // Camera now auto-starts on join — assert instead of clicking!
+        await expect(peer.page.getByTestId("demo-cam-btn")).toContainText("Turn Off Camera", {
+          timeout: 15_000
+        });
+        await expect(peer.page.getByTestId("demo-local-video")).toBeVisible({ timeout: 15_000 });
       }
 
       // Verify ALL 4 remain connected simultaneously and see 4 participants + remote video frames!

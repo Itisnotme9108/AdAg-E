@@ -25,12 +25,98 @@ interface MediaRoomProps {
   canQuickMint: boolean;
 }
 
-interface RemoteVideoTile {
+interface AttachedTrackRef {
+  mediaStreamTrack: MediaStreamTrack;
+  stream: MediaStream | null;
+  attach: (element?: HTMLMediaElement) => HTMLMediaElement;
+  detach: (element?: HTMLMediaElement) => HTMLMediaElement[];
+}
+
+interface RemoteVideoTile extends AttachedTrackRef {
   key: string;
   participantId: string;
   displayName: string;
   source: string;
-  stream: MediaStream;
+  muted: boolean;
+}
+
+function classifyDeviceError(err: unknown, kind: "camera" | "microphone"): string {
+  const label = kind === "camera" ? "Camera" : "Microphone";
+  const name = err instanceof DOMException || err instanceof Error ? err.name : "";
+  const raw = err instanceof Error ? err.message : String(err);
+  if (name === "NotAllowedError" || /permission denied/i.test(raw)) {
+    return `${label} permission denied. Allow ${kind} access in browser site settings and retry.`;
+  }
+  if (name === "NotFoundError" || /not found/i.test(raw)) {
+    return `No ${kind} device found. Connect a ${kind} and retry.`;
+  }
+  if (name === "NotReadableError" || /could not start|in use/i.test(raw)) {
+    return `${label} is already in use by another app.`;
+  }
+  return raw || `${label} error`;
+}
+
+function getGridClass(count: number): string {
+  if (count <= 1) return "grid-cols-1 max-w-2xl mx-auto";
+  if (count <= 4) return "grid-cols-1 sm:grid-cols-2";
+  if (count <= 6) return "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3";
+  return "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function TrackVideo({
+  entry,
+  muted,
+  objectFit,
+  testId
+}: {
+  entry: AttachedTrackRef;
+  muted: boolean;
+  objectFit: "cover" | "contain";
+  testId?: string;
+}) {
+  const ref = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.muted = muted;
+    el.playsInline = true;
+    el.autoplay = true;
+
+    try {
+      entry.attach(el);
+      void el.play().catch(() => {});
+    } catch {
+      const stream = entry.stream ?? new MediaStream([entry.mediaStreamTrack]);
+      el.srcObject = stream;
+      void el.play().catch(() => {});
+    }
+    return () => {
+      try {
+        entry.detach(el);
+      } catch {
+        el.srcObject = null;
+      }
+    };
+  }, [entry, muted]);
+
+  return (
+    <video
+      ref={ref}
+      data-testid={testId}
+      autoPlay
+      muted={muted}
+      playsInline
+      className={`h-full w-full ${objectFit === "contain" ? "object-contain" : "object-cover"}`}
+    />
+  );
 }
 
 export function MediaRoom({
@@ -62,15 +148,20 @@ export function MediaRoom({
   });
   const [selectedMic, setSelectedMic] = useState("");
   const [selectedCam, setSelectedCam] = useState("");
+  const [localCameraTrack, setLocalCameraTrack] = useState<AttachedTrackRef | null>(null);
+  const [localScreenTrack, setLocalScreenTrack] = useState<AttachedTrackRef | null>(null);
   const [remoteVideos, setRemoteVideos] = useState<RemoteVideoTile[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const clientRef = useRef<YourVideoClient | null>(null);
-  const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const localScreenRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioContainerRef = useRef<HTMLDivElement | null>(null);
-  const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
+  const localCamEndedCleanup = useRef<(() => void) | null>(null);
+
+  const clearLocalCamWatcher = () => {
+    localCamEndedCleanup.current?.();
+    localCamEndedCleanup.current = null;
+  };
 
   const refreshDevices = useCallback(async () => {
     const client = clientRef.current ?? new YourVideoClient();
@@ -86,6 +177,7 @@ export function MediaRoom({
 
   useEffect(() => {
     return () => {
+      clearLocalCamWatcher();
       void clientRef.current?.leave();
     };
   }, []);
@@ -99,59 +191,152 @@ export function MediaRoom({
 
     setBusy(true);
     try {
+      if (clientRef.current) {
+        await clientRef.current.leave();
+        clientRef.current = null;
+      }
+      clearLocalCamWatcher();
+      setLocalCameraTrack(null);
+      setLocalScreenTrack(null);
+      setRemoteVideos([]);
+
       const client = new YourVideoClient();
       clientRef.current = client;
 
       const syncParticipants = () => {
+        if (clientRef.current !== client) return;
         setParticipants(client.getParticipants());
       };
 
+      const logEvent = (event: string, detail?: Record<string, unknown>) => {
+        console.info(
+          "[YourVideo:playground]",
+          JSON.stringify({ event, roomId: roomId.trim(), ...(detail ?? {}) })
+        );
+      };
+
       client.on("connectionStateChanged", (state) => {
+        if (clientRef.current !== client) return;
         setConnectionState(state);
         syncParticipants();
       });
-      client.on("reconnecting", () => setReconnecting(true));
+      client.on("reconnecting", () => {
+        if (clientRef.current !== client) return;
+        setReconnecting(true);
+        logEvent("connection.reconnecting");
+      });
       client.on("reconnected", () => {
+        if (clientRef.current !== client) return;
         setReconnecting(false);
+        logEvent("connection.reconnected");
         syncParticipants();
       });
       client.on("connectionQualityChanged", (evt) => {
+        if (clientRef.current !== client) return;
         if (evt.isLocal) setNetworkQuality(evt.quality);
         syncParticipants();
       });
-      client.on("participantJoined", syncParticipants);
-      client.on("participantLeft", ({ participantId }) => {
-        setRemoteVideos((prev) => prev.filter((t) => t.participantId !== participantId));
+      client.on("participantJoined", (p) => {
+        if (clientRef.current !== client) return;
+        logEvent("participant.joined", { participantId: p.participantId });
         syncParticipants();
       });
-      client.on("trackMuted", syncParticipants);
-      client.on("trackUnmuted", syncParticipants);
-      client.on("activeSpeakersChanged", syncParticipants);
-
-      client.on("localTrackPublished", (evt) => {
-        if (evt.kind === "video" && evt.source === "camera" && localVideoRef.current) {
-          localVideoRef.current.srcObject = new MediaStream([evt.mediaStreamTrack]);
-          void localVideoRef.current.play().catch(() => {});
-        } else if (evt.kind === "video" && evt.source === "screen_share") {
-          setLocalScreenStream(new MediaStream([evt.mediaStreamTrack]));
+      client.on("participantLeft", ({ participantId }) => {
+        if (clientRef.current !== client) return;
+        setRemoteVideos((prev) => prev.filter((t) => t.participantId !== participantId));
+        logEvent("participant.left", { participantId });
+        syncParticipants();
+      });
+      client.on("trackMuted", (evt) => {
+        if (clientRef.current !== client) return;
+        if (evt.kind === "video") {
+          setRemoteVideos((prev) =>
+            prev.map((t) =>
+              t.participantId === evt.participantId && t.source === evt.source
+                ? { ...t, muted: true }
+                : t
+            )
+          );
         }
         syncParticipants();
       });
-      client.on("localTrackUnpublished", (evt) => {
-        if (evt.kind === "video" && evt.source === "camera" && localVideoRef.current) {
-          localVideoRef.current.srcObject = null;
+      client.on("trackUnmuted", (evt) => {
+        if (clientRef.current !== client) return;
+        if (evt.kind === "video") {
+          setRemoteVideos((prev) =>
+            prev.map((t) =>
+              t.participantId === evt.participantId && t.source === evt.source
+                ? { ...t, muted: false }
+                : t
+            )
+          );
+        }
+        syncParticipants();
+      });
+      client.on("activeSpeakersChanged", syncParticipants);
+
+      client.on("localTrackPublished", (evt) => {
+        if (clientRef.current !== client) return;
+        const trackEntry: AttachedTrackRef = {
+          mediaStreamTrack: evt.mediaStreamTrack,
+          stream: evt.mediaStreamTrack ? new MediaStream([evt.mediaStreamTrack]) : null,
+          attach: evt.attach,
+          detach: evt.detach
+        };
+        if (evt.kind === "video" && evt.source === "camera") {
+          setLocalCameraTrack(trackEntry);
+          setCameraEnabled(true);
+          clearLocalCamWatcher();
+          const mTrack = evt.mediaStreamTrack;
+          if (mTrack) {
+            const onEnded = () => {
+              if (clientRef.current !== client) return;
+              setLocalCameraTrack(null);
+              setCameraEnabled(false);
+              setErrorMessage(
+                "Camera disconnected or permission revoked. Reconnect and click Turn On Camera."
+              );
+              logEvent("device.camera_ended");
+            };
+            mTrack.addEventListener("ended", onEnded);
+            localCamEndedCleanup.current = () => mTrack.removeEventListener("ended", onEnded);
+          }
+          logEvent("local_track.camera_published");
         } else if (evt.kind === "video" && evt.source === "screen_share") {
-          setLocalScreenStream(null);
+          setLocalScreenTrack(trackEntry);
+          setScreenShareEnabled(true);
+          logEvent("local_track.screen_published");
+        } else if (evt.kind === "audio" && evt.source === "microphone") {
+          setMicEnabled(true);
+          logEvent("local_track.mic_published");
+        }
+        syncParticipants();
+      });
+
+      client.on("localTrackUnpublished", (evt) => {
+        if (clientRef.current !== client) return;
+        if (evt.kind === "video" && evt.source === "camera") {
+          clearLocalCamWatcher();
+          setLocalCameraTrack(null);
+          setCameraEnabled(false);
+          logEvent("local_track.camera_unpublished");
+        } else if (evt.kind === "video" && evt.source === "screen_share") {
+          setLocalScreenTrack(null);
+          setScreenShareEnabled(false);
+          logEvent("local_track.screen_unpublished");
+        } else if (evt.kind === "audio" && evt.source === "microphone") {
+          setMicEnabled(false);
         }
         syncParticipants();
       });
 
       client.on("trackSubscribed", (evt: RemoteTrackEvent) => {
+        if (clientRef.current !== client) return;
         if (evt.kind === "audio") {
           const el = evt.attach();
           el.dataset.trackSid = evt.trackSid;
           remoteAudioContainerRef.current?.appendChild(el);
-        } else if (evt.kind === "video" && evt.stream) {
+        } else if (evt.kind === "video") {
           const key = `${evt.participantId}:${evt.source}`;
           setRemoteVideos((prev) => [
             ...prev.filter((t) => t.key !== key),
@@ -160,14 +345,24 @@ export function MediaRoom({
               participantId: evt.participantId,
               displayName: evt.participantName,
               source: evt.source,
-              stream: evt.stream!
+              muted: evt.muted,
+              mediaStreamTrack: evt.mediaStreamTrack,
+              stream: evt.stream,
+              attach: evt.attach,
+              detach: evt.detach
             }
           ]);
         }
+        logEvent("track.subscribed", {
+          participantId: evt.participantId,
+          kind: evt.kind,
+          source: evt.source
+        });
         syncParticipants();
       });
 
       client.on("trackUnsubscribed", ({ trackSid, participantId, source, kind }) => {
+        if (clientRef.current !== client) return;
         if (kind === "audio") {
           const nodes = remoteAudioContainerRef.current?.querySelectorAll(
             `[data-track-sid="${trackSid}"]`
@@ -178,12 +373,16 @@ export function MediaRoom({
             prev.filter((t) => t.key !== `${participantId}:${source}`)
           );
         }
+        logEvent("track.unsubscribed", { participantId, kind, source });
         syncParticipants();
       });
 
       client.on("disconnected", ({ reason }) => {
+        if (clientRef.current !== client) return;
+        clearLocalCamWatcher();
+        setLocalCameraTrack(null);
+        setLocalScreenTrack(null);
         setRemoteVideos([]);
-        setLocalScreenStream(null);
         setParticipants([]);
         setMicEnabled(false);
         setCameraEnabled(false);
@@ -195,14 +394,37 @@ export function MediaRoom({
       });
 
       client.on("error", (err) => {
+        if (clientRef.current !== client) return;
         setErrorMessage(`${err.code}: ${err.message}`);
       });
 
       await client.connect({
         url: providerUrl.trim(),
         token: token.trim(),
-        roomId: roomId.trim()
+        roomId: roomId.trim(),
+        autoSubscribe: true
       });
+      syncParticipants();
+
+      // Auto-enable microphone and camera independently without failing room join
+      const deviceErrors: string[] = [];
+      try {
+        await client.setMicrophoneEnabled(true, selectedMic || undefined);
+        setMicEnabled(true);
+      } catch (micErr) {
+        setMicEnabled(false);
+        deviceErrors.push(classifyDeviceError(micErr, "microphone"));
+      }
+      try {
+        await client.setCameraEnabled(true, selectedCam || undefined);
+        setCameraEnabled(true);
+      } catch (camErr) {
+        setCameraEnabled(false);
+        deviceErrors.push(classifyDeviceError(camErr, "camera"));
+      }
+      if (deviceErrors.length > 0) {
+        setErrorMessage(deviceErrors.join(" "));
+      }
       syncParticipants();
       await refreshDevices();
     } catch (err) {
@@ -222,12 +444,12 @@ export function MediaRoom({
   const handleLeave = async () => {
     setBusy(true);
     try {
+      clearLocalCamWatcher();
       await clientRef.current?.leave();
     } finally {
       clientRef.current = null;
-      if (localVideoRef.current) localVideoRef.current.srcObject = null;
-      if (localScreenRef.current) localScreenRef.current.srcObject = null;
-      setLocalScreenStream(null);
+      setLocalCameraTrack(null);
+      setLocalScreenTrack(null);
       setRemoteVideos([]);
       setParticipants([]);
       setMicEnabled(false);
@@ -248,7 +470,7 @@ export function MediaRoom({
       setMicEnabled(next);
       setParticipants(client.getParticipants());
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setErrorMessage(classifyDeviceError(err, "microphone"));
     }
   };
 
@@ -260,9 +482,14 @@ export function MediaRoom({
       const next = !cameraEnabled;
       await client.setCameraEnabled(next, selectedCam || undefined);
       setCameraEnabled(next);
+      if (!next) {
+        clearLocalCamWatcher();
+        setLocalCameraTrack(null);
+      }
       setParticipants(client.getParticipants());
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setCameraEnabled(false);
+      setErrorMessage(classifyDeviceError(err, "camera"));
     }
   };
 
@@ -274,6 +501,7 @@ export function MediaRoom({
       const next = !screenShareEnabled;
       await client.setScreenShareEnabled(next);
       setScreenShareEnabled(next);
+      if (!next) setLocalScreenTrack(null);
       setParticipants(client.getParticipants());
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -305,6 +533,17 @@ export function MediaRoom({
   };
 
   const connected = connectionState === "connected" || connectionState === "reconnecting";
+  const remoteParticipants = participants.filter((p) => !p.isLocal);
+  const remoteCameraByPid = new Map<string, RemoteVideoTile>();
+  const remoteScreenTiles: RemoteVideoTile[] = [];
+  for (const tile of remoteVideos) {
+    if (tile.source === "screen_share") {
+      remoteScreenTiles.push(tile);
+    } else if (tile.source === "camera") {
+      remoteCameraByPid.set(tile.participantId, tile);
+    }
+  }
+  const tileCount = connected ? 1 + remoteParticipants.length : 1;
 
   return (
     <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 shadow-lg">
@@ -312,7 +551,7 @@ export function MediaRoom({
         <div>
           <h2 className="text-lg font-semibold text-white">Audio / Video Room Console</h2>
           <p className="text-xs text-slate-400">
-            LiveKit Cloud WebRTC media via <code>@yourvideo/client-sdk</code>
+            LiveKit Cloud WebRTC media via <code>@yourvideo/client-sdk</code> (auto-starts camera &amp; mic on join)
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -501,7 +740,7 @@ export function MediaRoom({
                 micEnabled ? "bg-emerald-600 text-white" : "bg-slate-700 text-slate-100"
               }`}
             >
-              {micEnabled ? "Mute Mic" : "Enable Mic"}
+              {micEnabled ? "Mute Mic" : "Unmute Mic"}
             </button>
             <button
               type="button"
@@ -511,7 +750,7 @@ export function MediaRoom({
                 cameraEnabled ? "bg-emerald-600 text-white" : "bg-slate-700 text-slate-100"
               }`}
             >
-              {cameraEnabled ? "Stop Camera" : "Enable Camera"}
+              {cameraEnabled ? "Turn Off Camera" : "Turn On Camera"}
             </button>
             <button
               type="button"
@@ -536,59 +775,90 @@ export function MediaRoom({
         )}
       </div>
 
-      {/* Video Grid */}
-      <div className="mt-5 grid gap-3 sm:grid-cols-2">
-        <div className="relative aspect-video overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
-          <video
-            ref={localVideoRef}
-            data-testid="local-video"
-            autoPlay
-            muted
-            playsInline
-            className="h-full w-full object-cover"
-          />
+      {/* Screen-Share Presentation Strip */}
+      {(localScreenTrack || remoteScreenTiles.length > 0) && (
+        <div className="mt-5 grid gap-3 sm:grid-cols-2">
+          {localScreenTrack && (
+            <div className="relative aspect-video overflow-hidden rounded-lg border border-indigo-500/40 bg-slate-950">
+              <TrackVideo
+                entry={localScreenTrack}
+                muted
+                objectFit="contain"
+                testId="local-screen-video"
+              />
+              <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-indigo-200">
+                Your screen share
+              </span>
+            </div>
+          )}
+          {remoteScreenTiles.map((tile) => (
+            <div
+              key={tile.key}
+              data-testid="remote-screen-tile"
+              className="relative aspect-video overflow-hidden rounded-lg border border-indigo-500/30 bg-slate-950"
+            >
+              <TrackVideo entry={tile} muted={false} objectFit="contain" />
+              <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
+                {tile.displayName} (screen_share)
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Responsive Participant-Synced Video Grid */}
+      <div className={`mt-5 grid gap-3 ${getGridClass(tileCount)}`} data-testid="video-grid">
+        <div className="relative aspect-video overflow-hidden rounded-lg border border-indigo-500/30 bg-slate-950">
+          {cameraEnabled && localCameraTrack ? (
+            <TrackVideo
+              entry={localCameraTrack}
+              muted
+              objectFit="cover"
+              testId="local-video"
+            />
+          ) : (
+            <div
+              data-testid="local-camera-off"
+              className="flex h-full w-full flex-col items-center justify-center gap-2 text-slate-400"
+            >
+              <div className="flex h-12 w-12 items-center justify-center rounded-full border border-slate-700 bg-slate-900 text-sm font-semibold text-slate-200">
+                {getInitials(participantName || "You")}
+              </div>
+              <span className="text-xs text-slate-500">Camera Off (You)</span>
+            </div>
+          )}
           <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
-            {participantName || "You"} (local) {!cameraEnabled && "· camera off"}
+            {participantName || "You"} (local) {!micEnabled && connected ? "· muted" : ""}
           </span>
         </div>
 
-        {localScreenStream && (
-          <div className="relative aspect-video overflow-hidden rounded-lg border border-indigo-500/40 bg-slate-950">
-            <video
-              ref={(el) => {
-                localScreenRef.current = el;
-                if (el && el.srcObject !== localScreenStream) el.srcObject = localScreenStream;
-              }}
-              data-testid="local-screen-video"
-              autoPlay
-              muted
-              playsInline
-              className="h-full w-full object-contain"
-            />
-            <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-indigo-200">
-              Your screen share
-            </span>
-          </div>
-        )}
-
-        {remoteVideos.map((tile) => (
-          <div
-            key={tile.key}
-            className="relative aspect-video overflow-hidden rounded-lg border border-slate-800 bg-slate-950"
-          >
-            <video
-              autoPlay
-              playsInline
-              className="h-full w-full object-cover"
-              ref={(el) => {
-                if (el && el.srcObject !== tile.stream) el.srcObject = tile.stream;
-              }}
-            />
-            <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
-              {tile.displayName} ({tile.source})
-            </span>
-          </div>
-        ))}
+        {remoteParticipants.map((p) => {
+          const cam = remoteCameraByPid.get(p.participantId);
+          const hasLiveCam = Boolean(
+            cam && p.videoEnabled && !cam.muted && cam.mediaStreamTrack?.readyState === "live"
+          );
+          return (
+            <div
+              key={p.participantId}
+              data-testid={hasLiveCam ? "remote-video-tile" : `remote-camera-off-${p.identity}`}
+              className="relative aspect-video overflow-hidden rounded-lg border border-slate-800 bg-slate-950"
+            >
+              {hasLiveCam && cam ? (
+                <TrackVideo entry={cam} muted={false} objectFit="cover" />
+              ) : (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-slate-400">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full border border-slate-700 bg-slate-900 text-sm font-semibold text-slate-200">
+                    {getInitials(p.displayName)}
+                  </div>
+                  <span className="text-xs text-slate-500">Camera Off</span>
+                </div>
+              )}
+              <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
+                {p.displayName} (camera){!p.audioEnabled ? " · muted" : ""}
+              </span>
+            </div>
+          );
+        })}
       </div>
 
       {/* Participant List */}

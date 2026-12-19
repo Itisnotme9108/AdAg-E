@@ -60,7 +60,7 @@ export interface RemoteTrackEvent {
   muted: boolean;
   mediaStreamTrack: MediaStreamTrack;
   stream: MediaStream | null;
-  attach: () => HTMLMediaElement;
+  attach: (element?: HTMLMediaElement) => HTMLMediaElement;
   detach: (element?: HTMLMediaElement) => HTMLMediaElement[];
 }
 
@@ -70,7 +70,7 @@ export interface LocalTrackEvent {
   source: TrackSource;
   muted: boolean;
   mediaStreamTrack: MediaStreamTrack;
-  attach: () => HTMLMediaElement;
+  attach: (element?: HTMLMediaElement) => HTMLMediaElement;
   detach: (element?: HTMLMediaElement) => HTMLMediaElement[];
 }
 

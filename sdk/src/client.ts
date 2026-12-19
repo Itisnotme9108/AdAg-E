@@ -408,7 +408,12 @@ export class YourVideoClient {
       await room.connect(options.url, options.token, {
         autoSubscribe: options.autoSubscribe ?? true
       });
+      if (this.room !== room) {
+        await room.disconnect().catch(() => {});
+        return;
+      }
       this.setState("connected");
+      this.syncExistingRemoteTracks(room);
     } catch (err) {
       this.room = null;
       this.setState("error");
@@ -437,6 +442,53 @@ export class YourVideoClient {
     }
   }
 
+  private emitSubscribedTrack(
+    track: RemoteTrack,
+    pub: RemoteTrackPublication,
+    participant: RemoteParticipant
+  ): void {
+    const mediaStreamTrack = track.mediaStreamTrack;
+    const stream =
+      typeof MediaStream !== "undefined"
+        ? mediaStreamTrack
+          ? new MediaStream([mediaStreamTrack])
+          : new MediaStream()
+        : null;
+    const evt: RemoteTrackEvent = {
+      participantId: participant.sid || participant.identity,
+      participantName: participant.name || participant.identity,
+      trackSid: pub.trackSid,
+      kind: mapTrackKind(track.kind),
+      source: mapTrackSource(pub.source),
+      muted: Boolean(pub.isMuted || track.isMuted),
+      mediaStreamTrack,
+      stream,
+      attach: (el?: HTMLMediaElement) => (el ? track.attach(el) : track.attach()),
+      detach: (el) => {
+        if (el) {
+          const detached = track.detach(el);
+          return Array.isArray(detached) ? detached : [detached];
+        }
+        return track.detach();
+      }
+    };
+    this.emit("trackSubscribed", evt);
+  }
+
+  private syncExistingRemoteTracks(room: Room): void {
+    if (!room.remoteParticipants) return;
+    for (const participant of room.remoteParticipants.values()) {
+      const pubs = (participant as { trackPublications?: Map<string, RemoteTrackPublication> })
+        .trackPublications;
+      if (!pubs) continue;
+      for (const pub of pubs.values()) {
+        if (pub.isSubscribed && pub.track) {
+          this.emitSubscribedTrack(pub.track as RemoteTrack, pub, participant);
+        }
+      }
+    }
+  }
+
   private bindRoomEvents(room: Room): void {
     room.on(RoomEvent.ConnectionStateChanged, (state: LkConnectionState) => {
       if (this.room !== room) return;
@@ -452,6 +504,7 @@ export class YourVideoClient {
     room.on(RoomEvent.Reconnected, () => {
       if (this.room !== room) return;
       this.setState("connected");
+      this.syncExistingRemoteTracks(room);
       this.emit("reconnected");
     });
 
@@ -467,10 +520,12 @@ export class YourVideoClient {
     });
 
     room.on(RoomEvent.ParticipantConnected, (participant: RemoteParticipant) => {
+      if (this.room !== room) return;
       this.emit("participantJoined", toParticipantInfo(participant, false));
     });
 
     room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
+      if (this.room !== room) return;
       this.emit("participantLeft", {
         participantId: participant.sid || participant.identity,
         identity: participant.identity
@@ -480,38 +535,15 @@ export class YourVideoClient {
     room.on(
       RoomEvent.TrackSubscribed,
       (track: RemoteTrack, pub: RemoteTrackPublication, participant: RemoteParticipant) => {
-        const mediaStreamTrack = track.mediaStreamTrack;
-        const stream =
-          typeof MediaStream !== "undefined"
-            ? mediaStreamTrack
-              ? new MediaStream([mediaStreamTrack])
-              : new MediaStream()
-            : null;
-        const evt: RemoteTrackEvent = {
-          participantId: participant.sid || participant.identity,
-          participantName: participant.name || participant.identity,
-          trackSid: pub.trackSid,
-          kind: mapTrackKind(track.kind),
-          source: mapTrackSource(pub.source),
-          muted: Boolean(pub.isMuted),
-          mediaStreamTrack,
-          stream,
-          attach: () => track.attach(),
-          detach: (el) => {
-            if (el) {
-              const detached = track.detach(el);
-              return Array.isArray(detached) ? detached : [detached];
-            }
-            return track.detach();
-          }
-        };
-        this.emit("trackSubscribed", evt);
+        if (this.room !== room) return;
+        this.emitSubscribedTrack(track, pub, participant);
       }
     );
 
     room.on(
       RoomEvent.TrackUnsubscribed,
       (track: RemoteTrack, pub: RemoteTrackPublication, participant: RemoteParticipant) => {
+        if (this.room !== room) return;
         track.detach();
         this.emit("trackUnsubscribed", {
           participantId: participant.sid || participant.identity,
@@ -523,6 +555,7 @@ export class YourVideoClient {
     );
 
     room.on(RoomEvent.TrackMuted, (pub: TrackPublication, participant: Participant) => {
+      if (this.room !== room) return;
       this.emit("trackMuted", {
         participantId: participant.sid || participant.identity,
         trackSid: pub.trackSid,
@@ -533,6 +566,7 @@ export class YourVideoClient {
     });
 
     room.on(RoomEvent.TrackUnmuted, (pub: TrackPublication, participant: Participant) => {
+      if (this.room !== room) return;
       this.emit("trackUnmuted", {
         participantId: participant.sid || participant.identity,
         trackSid: pub.trackSid,
@@ -543,6 +577,7 @@ export class YourVideoClient {
     });
 
     room.on(RoomEvent.LocalTrackPublished, (pub: LocalTrackPublication) => {
+      if (this.room !== room) return;
       const track = pub.track;
       if (!track) return;
       const evt: LocalTrackEvent = {
@@ -551,7 +586,7 @@ export class YourVideoClient {
         source: mapTrackSource(pub.source),
         muted: Boolean(pub.isMuted),
         mediaStreamTrack: track.mediaStreamTrack,
-        attach: () => track.attach(),
+        attach: (el?: HTMLMediaElement) => (el ? track.attach(el) : track.attach()),
         detach: (el) => {
           if (el) {
             const detached = track.detach(el);
@@ -564,6 +599,7 @@ export class YourVideoClient {
     });
 
     room.on(RoomEvent.LocalTrackUnpublished, (pub: LocalTrackPublication) => {
+      if (this.room !== room) return;
       this.emit("localTrackUnpublished", {
         trackSid: pub.trackSid,
         kind: mapTrackKind(pub.kind),
@@ -572,6 +608,7 @@ export class YourVideoClient {
     });
 
     room.on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
+      if (this.room !== room) return;
       const mapped: SpeakerInfo[] = speakers.map((s) => ({
         participantId: s.sid || s.identity,
         identity: s.identity,
@@ -585,6 +622,7 @@ export class YourVideoClient {
     room.on(
       RoomEvent.ConnectionQualityChanged,
       (quality: ConnectionQuality, participant: Participant) => {
+        if (this.room !== room) return;
         this.emit("connectionQualityChanged", {
           participantId: participant.sid || participant.identity,
           isLocal: participant === room.localParticipant,
@@ -594,6 +632,7 @@ export class YourVideoClient {
     );
 
     room.on(RoomEvent.MediaDevicesError, (err: Error) => {
+      if (this.room !== room) return;
       const wrapped = new YourVideoError(
         "MEDIA_DEVICE_ERROR",
         err.message || "Media device error",

@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Badge, Button, Card, ErrorBanner, Input, StatusDot } from "../../components/ui/Primitives";
+import { VideoGrid } from "../../components/VideoGrid";
 import { attachAudioLevelMonitor } from "../../services/media/audioMonitor";
 import { MediaEngine, type MediaEngineSnapshot } from "../../services/media/mediaEngine";
 import { decodeInviteCode, getTokenIdentity, parseJwtClaims } from "../../utils/format";
@@ -49,8 +50,6 @@ export function ClientDemoPage() {
   const [uiError, setUiError] = useState<string | null>(null);
 
   const audioRefs = useRef<Map<string, HTMLAudioElement>>(new Map());
-  const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const localScreenRef = useRef<HTMLVideoElement | null>(null);
   const monitorCleanupsRef = useRef<Map<string, () => void>>(new Map());
 
   const refreshDevices = useCallback(async () => {
@@ -81,28 +80,6 @@ export function ClientDemoPage() {
       void engine.leave();
     };
   }, [engine]);
-
-  useEffect(() => {
-    const el = localVideoRef.current;
-    if (!el) return;
-    if (snapshot.localVideoTrack) {
-      el.srcObject = new MediaStream([snapshot.localVideoTrack]);
-      void el.play().catch(() => {});
-    } else {
-      el.srcObject = null;
-    }
-  }, [snapshot.localVideoTrack]);
-
-  useEffect(() => {
-    const el = localScreenRef.current;
-    if (!el) return;
-    if (snapshot.localScreenTrack) {
-      el.srcObject = new MediaStream([snapshot.localScreenTrack]);
-      void el.play().catch(() => {});
-    } else {
-      el.srcObject = null;
-    }
-  }, [snapshot.localScreenTrack]);
 
   useEffect(() => {
     const prev = monitorCleanupsRef.current.get("local");
@@ -217,7 +194,7 @@ export function ClientDemoPage() {
         roomId: resolvedRoomId,
         token: resolvedToken,
         autoEnableMic: true,
-        autoEnableCamera: false,
+        autoEnableCamera: true,
         micDeviceId: selectedMicId || undefined,
         cameraDeviceId: selectedCamId || undefined
       });
@@ -260,7 +237,8 @@ export function ClientDemoPage() {
 
   const inCall = snapshot.wsState === "connected" || snapshot.wsState === "reconnecting";
   const micStatus = snapshot.diagnostics.micPermission;
-  const activeError = uiError ?? snapshot.errorMessage;
+  const camStatus = snapshot.diagnostics.cameraPermission;
+  const activeError = uiError ?? snapshot.cameraError ?? snapshot.micError ?? snapshot.errorMessage;
   const prefilledFromInvite = Boolean(initialRoomId && initialToken && initialUrl);
 
   return (
@@ -349,20 +327,37 @@ export function ClientDemoPage() {
               />
 
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-[#0d0e13] px-4 py-3 text-xs">
-                <div className="flex items-center gap-2">
-                  <Mic className="h-4 w-4 text-zinc-400" />
-                  <span className="text-zinc-300">Microphone Permission:</span>
-                  <Badge
-                    tone={
-                      micStatus === "granted"
-                        ? "success"
-                        : micStatus === "denied" || micStatus === "unavailable"
-                          ? "danger"
-                          : "neutral"
-                    }
-                  >
-                    {micStatus}
-                  </Badge>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1.5">
+                    <Mic className="h-4 w-4 text-zinc-400" />
+                    <span className="text-zinc-300">Mic:</span>
+                    <Badge
+                      tone={
+                        micStatus === "granted"
+                          ? "success"
+                          : micStatus === "denied" || micStatus === "unavailable"
+                            ? "danger"
+                            : "neutral"
+                      }
+                    >
+                      {micStatus}
+                    </Badge>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Video className="h-4 w-4 text-zinc-400" />
+                    <span className="text-zinc-300">Camera:</span>
+                    <Badge
+                      tone={
+                        camStatus === "granted"
+                          ? "success"
+                          : camStatus === "denied" || camStatus === "unavailable"
+                            ? "danger"
+                            : "neutral"
+                      }
+                    >
+                      {camStatus}
+                    </Badge>
+                  </div>
                 </div>
                 <Button type="button" size="sm" variant="secondary" onClick={() => void handleCheckMic()}>
                   {micStatus === "granted" ? (
@@ -375,6 +370,10 @@ export function ClientDemoPage() {
                   )}
                 </Button>
               </div>
+              <p className="text-[11px] text-zinc-500">
+                Your camera and microphone turn on automatically when you join. You can turn either
+                off independently at any time.
+              </p>
 
               <Button
                 type="submit"
@@ -429,62 +428,19 @@ export function ClientDemoPage() {
               </div>
             )}
 
-            {/* Video Grid */}
-            <div className="mb-6 grid gap-3 sm:grid-cols-2">
-              <div className="relative aspect-video overflow-hidden rounded-lg border border-white/10 bg-zinc-950">
-                <video
-                  ref={localVideoRef}
-                  data-testid="demo-local-video"
-                  autoPlay
-                  muted
-                  playsInline
-                  className="h-full w-full object-cover"
-                />
-                {!snapshot.cameraEnabled && (
-                  <div className="absolute inset-0 flex items-center justify-center text-xs text-zinc-500">
-                    Camera Off (You)
-                  </div>
-                )}
-                <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
-                  {snapshot.localDisplayName ?? (displayNameInput || "You")} (local camera)
-                </span>
-              </div>
-              {snapshot.localScreenTrack && (
-                <div className="relative aspect-video overflow-hidden rounded-lg border border-violet-500/40 bg-zinc-950">
-                  <video
-                    ref={localScreenRef}
-                    data-testid="demo-local-screen"
-                    autoPlay
-                    muted
-                    playsInline
-                    className="h-full w-full object-contain"
-                  />
-                  <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-violet-200">
-                    Your screen share
-                  </span>
-                </div>
-              )}
-              {snapshot.remoteVideoStreams.map((v) => (
-                <div
-                  key={`${v.participantId}-${v.source}`}
-                  data-testid={`demo-remote-video-${v.source}`}
-                  className="relative aspect-video overflow-hidden rounded-lg border border-white/10 bg-zinc-950"
-                >
-                  <video
-                    autoPlay
-                    playsInline
-                    className={`h-full w-full ${
-                      v.source === "screen_share" ? "object-contain" : "object-cover"
-                    }`}
-                    ref={(el) => {
-                      if (el && el.srcObject !== v.stream) el.srcObject = v.stream;
-                    }}
-                  />
-                  <span className="absolute bottom-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
-                    {v.displayName} ({v.source})
-                  </span>
-                </div>
-              ))}
+            {/* Responsive Synchronized Video Grid */}
+            <div className="mb-6">
+              <VideoGrid
+                participants={snapshot.participants}
+                localVideoTrack={snapshot.localVideoTrack}
+                localLkVideoTrack={snapshot.localLkVideoTrack}
+                localScreenTrack={snapshot.localScreenTrack}
+                localLkScreenTrack={snapshot.localLkScreenTrack}
+                remoteVideoStreams={snapshot.remoteVideoStreams}
+                localDisplayNameFallback={displayNameInput || "You"}
+                cameraEnabled={snapshot.cameraEnabled}
+                testIdPrefix="demo"
+              />
             </div>
 
             <div className="mb-6 grid gap-3 sm:grid-cols-2">
@@ -591,7 +547,7 @@ export function ClientDemoPage() {
                 ) : (
                   <VideoOff className="h-4 w-4" />
                 )}
-                {snapshot.cameraEnabled ? "Stop Camera" : "Start Camera"}
+                {snapshot.cameraEnabled ? "Turn Off Camera" : "Turn On Camera"}
               </Button>
 
               <Button

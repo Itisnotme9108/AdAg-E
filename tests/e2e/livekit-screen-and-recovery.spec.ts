@@ -146,36 +146,29 @@ test.describe("Phase 2.5 — Screen Sharing & Failure Recovery (Real LiveKit Clo
       });
 
       // Verify Bob receives and renders remote screen_share video track with decoded frames (w > 0, h > 0)
-      await expect(pageB.getByText("Alice (screen_share)")).toBeVisible({ timeout: 20_000 });
+      await expect(pageB.getByTestId("remote-screen-tile")).toBeVisible({ timeout: 20_000 });
       await expect
         .poll(
           async () => {
-            const info = await pageB.evaluate(() => {
-              const videos = Array.from(document.querySelectorAll("video")).filter(
-                (v) => v.getAttribute("data-testid") !== "local-video"
-              );
-              return videos.map((v) => {
-                const s = v.srcObject as MediaStream | null;
-                return {
-                  w: v.videoWidth,
-                  h: v.videoHeight,
-                  readyState: v.readyState,
-                  tracks: s ? s.getVideoTracks().map((t) => t.readyState) : []
-                };
-              });
+            const info = await pageB.getByTestId("remote-screen-tile").locator("video").evaluate((v: HTMLVideoElement) => {
+              const s = v.srcObject as MediaStream | null;
+              return {
+                w: v.videoWidth,
+                h: v.videoHeight,
+                readyState: v.readyState,
+                tracks: s ? s.getVideoTracks().map((t) => t.readyState) : []
+              };
             });
-            console.log("E2E SCREEN-SHARE poll Bob:", JSON.stringify(info));
-            return info.some((v) => v.tracks.includes("live") && v.w > 0 && v.h > 0);
+            console.log("E2E SCREEN-SHARE poll Bob:", JSON.stringify([info]));
+            return info.tracks.includes("live") && info.w > 0 && info.h > 0;
           },
           { timeout: 25_000, intervals: [1000] }
         )
         .toBe(true);
-      const dims = await pageB.evaluate(() => {
-        const v = Array.from(document.querySelectorAll("video")).find(
-          (el) => el.getAttribute("data-testid") !== "local-video"
-        );
-        return v ? { w: v.videoWidth, h: v.videoHeight } : { w: 0, h: 0 };
-      });
+      const dims = await pageB.getByTestId("remote-screen-tile").locator("video").evaluate((v: HTMLVideoElement) => ({
+        w: v.videoWidth,
+        h: v.videoHeight
+      }));
       expect(dims.w).toBeGreaterThan(0);
       expect(dims.h).toBeGreaterThan(0);
       console.log(`E2E SCREEN-SHARE VERIFIED on Bob: ${dims.w}x${dims.h} (synthetic canvas)`);

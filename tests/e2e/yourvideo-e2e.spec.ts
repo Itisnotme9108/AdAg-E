@@ -304,8 +304,10 @@ test.describe("YourVideo Full-Stack E2E (PostgreSQL + Redis + FastAPI + UIs)", (
       await expect(page.getByTestId("connection-state")).toHaveText("connected", {
         timeout: 20_000
       });
-      await page.getByTestId("mic-btn").click();
-      await page.getByTestId("cam-btn").click();
+      // Camera and mic now auto-start on join — verify instead of toggling them off!
+      await expect(page.getByTestId("mic-btn")).toHaveText("Mute Mic", { timeout: 15_000 });
+      await expect(page.getByTestId("cam-btn")).toHaveText("Turn Off Camera", { timeout: 15_000 });
+      await expect(page.getByTestId("local-video")).toBeVisible({ timeout: 15_000 });
       return { ctx, page };
     };
 
