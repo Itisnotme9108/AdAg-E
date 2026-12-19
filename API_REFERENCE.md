@@ -47,7 +47,7 @@ Authentication:
     }
   }
   ```
-- `GET /v1/rooms` — List rooms (`?project_id=`).
+- `GET /v1/rooms` — List rooms (`?project_id=&limit=100&offset=0`, `limit` max `500`).
 - `GET /v1/rooms/{room_id}` — Retrieve room.
 - `PATCH /v1/rooms/{room_id}` — Update `external_name`, `max_participants`, `media_config`, `ttl_seconds`, `default_permissions`.
 - `POST /v1/rooms/{room_id}/close` — Close room, revoke tokens, finalize sessions, delete LiveKit room.
@@ -58,7 +58,7 @@ Authentication:
   - Adds `Cache-Control: no-store`.
 - `POST /v1/rooms/{room_id}/tokens/{token_id}/revoke?disconnect=true` — Revoke token and disconnect participant from LiveKit.
 - `POST /v1/rooms/{room_id}/leave` — Mark participant left, revoke tokens, disconnect from LiveKit.
-- `GET /v1/rooms/{room_id}/participants?status=` — List room participants.
+- `GET /v1/rooms/{room_id}/participants?status=&limit=100&offset=0` — List room participants (`limit` max `500`).
 - `PATCH /v1/rooms/{room_id}/participants/{participant_ref}/permissions` — Update participant permissions in DB and on LiveKit.
 - `POST /v1/rooms/{room_id}/participants/{participant_ref}/kick` — Revoke access, finalize session, disconnect from LiveKit, emit `participant.kicked`.
 - `POST /v1/rooms/{room_id}/bans` (`201`), `GET /v1/rooms/{room_id}/bans`, `DELETE /v1/rooms/{room_id}/bans/{ban_id}`.
@@ -81,10 +81,15 @@ Authentication:
 - `GET /v1/agents/providers`
 - `POST /v1/agents/start`, `POST /v1/agents/stop`, `GET /v1/agents`, `GET /v1/agents/{agent_id}/status`, `PATCH /v1/agents/{agent_id}`, `POST /v1/agents/{agent_id}/interrupt`, `GET /v1/agents/{agent_id}/transcripts`, `POST /v1/agents/{agent_id}/turn`.
 
-## Observability & Internal
-- `GET /health` — Liveness (`yourvideo-control-plane`).
-- `GET /ready` — Readiness (PostgreSQL + Redis + Media Provider status; `503` if degraded).
+## Observability, Security Headers & Errors
+- `GET /health` — Process **liveness** probe (always `200 {"status":"ok","service":"yourvideo-control-plane"}` when alive).
+- `GET /ready` — Core **readiness** probe (`503` only if PostgreSQL or Redis fails; reports `status: "degraded"` when only the external media provider is down).
+- `GET /health/provider` — Dedicated external **LiveKit Cloud** reachability/auth probe (`503` when unreachable or HTTP `401`).
 - `GET /v1/health` — Authenticated health + DB counts + Media Provider status.
-- `GET /metrics` — Prometheus text metrics (`yourvideo_*`, requires `X-Internal-Secret`).
+- `GET /metrics` — Prometheus text metrics (`yourvideo_*` incl. latency, errors, DB/Redis gauges; requires `X-Internal-Secret`).
 - `POST /internal/v1/reconcile` — Trigger LiveKit-aware reconciliation (requires `X-Internal-Secret`).
 - `POST /internal/v1/agents/{agent_id}/telemetry` — AI runtime telemetry ingestion (requires `X-Internal-Secret`).
+
+Standard response headers: `X-Trace-Id`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, production `Strict-Transport-Security`, and `Cache-Control: no-store` on `/v1/auth`, `/join`, `/tokens`, and `/api-keys`.
+
+Common protection status codes: `401` (invalid credentials/webhook signature), `403` (cross-project isolation / banned), `413` (request body > `1 MiB`), `422` (validation / PII inside `display_name`), `429` (rate limit / brute-force auth failure protection), `500` (`{"detail":"Internal server error","trace_id":"..."}`, no stack traces).

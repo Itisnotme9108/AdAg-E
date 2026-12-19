@@ -253,6 +253,16 @@ class LiveKitMediaProvider(MediaProvider):
         finally:
             await client.aclose()
 
+    async def list_rooms(self) -> list[ProviderRoom]:
+        client = self._create_api_client()
+        try:
+            resp = await client.room.list_rooms(lk_api.ListRoomsRequest())
+            return [self._to_provider_room(r) for r in (getattr(resp, "rooms", []) or [])]
+        except Exception as exc:
+            raise self._wrap_provider_exception("list_rooms", exc) from exc
+        finally:
+            await client.aclose()
+
     async def close_room(self, *, room_name: str) -> bool:
         client = self._create_api_client()
         try:
@@ -442,13 +452,18 @@ class LiveKitMediaProvider(MediaProvider):
             )
         except Exception as exc:
             latency_ms = int(round((time.monotonic() - start) * 1000))
+            status_code = getattr(exc, "status", None)
+            if status_code == 401:
+                detail = "LiveKit authentication failed (HTTP 401) — verify LIVEKIT_API_KEY and LIVEKIT_API_SECRET"
+            else:
+                detail = f"LiveKit unreachable ({type(exc).__name__})"
             return ProviderHealthStatus(
                 provider_name=self.provider_name,
                 configured=True,
                 ok=False,
                 simulated=False,
                 latency_ms=latency_ms,
-                detail=f"LiveKit unreachable ({type(exc).__name__})",
+                detail=detail,
             )
         finally:
             await client.aclose()
@@ -501,6 +516,10 @@ class MockMediaProvider(MediaProvider):
     async def get_room(self, *, room_name: str) -> ProviderRoom | None:
         with self._lock:
             return self._rooms.get(room_name)
+
+    async def list_rooms(self) -> list[ProviderRoom]:
+        with self._lock:
+            return list(self._rooms.values())
 
     async def close_room(self, *, room_name: str) -> bool:
         with self._lock:

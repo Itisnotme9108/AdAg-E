@@ -7,14 +7,9 @@ Date: 2026-12-19
 - **Media Plane (LiveKit Cloud):** Owns WebRTC media transport (ICE/TURN, DTLS-SRTP, SFU routing, audio/video/screen-share tracks). No mediasoup server or custom signaling WebSocket runs in YourVideo.
 - **Clients (`@yourvideo/client-sdk`, `frontend/`, `playground/`):** Use official `livekit-client==2.26.3` with short-lived backend-issued tokens and `provider_url` (`wss://...`). Secrets never leave the backend.
 
-## Credential Discovery & Current Auth Status
-Checked on 2026-12-19 (no credential values printed or stored):
-- Process, User, and Machine environment variables: `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` are **absent**.
-- LiveKit CLI (`lk` / `livekit-cli`) and config dirs (`~/.livekit`, `~/.config/livekit`, `%APPDATA%/livekit`, `%LOCALAPPDATA%/livekit`): **not present**.
-- Repository `.env`: still contains legacy YourVoice dev settings (no `LIVEKIT_*` or `MEDIA_PROVIDER` entries; gitignored, not committed).
-- Browser session check (`https://cloud.livekit.io/`): redirected to `https://cloud.livekit.io/login` ("Sign in | LiveKit Cloud") — **no authenticated LiveKit Cloud session is available**.
-
-**Status:** Real LiveKit Cloud API connectivity, room creation, and WebRTC media transport are **BLOCKED** pending LiveKit Cloud credentials.
+## Credential Discovery & Current Auth Status (Updated 2026-12-19)
+- Valid LiveKit Cloud credentials are now configured in local `d:\Video API\.env` (`MEDIA_PROVIDER=livekit`, `LIVEKIT_URL` `wss://` 42 chars, `LIVEKIT_API_KEY` 15 chars, `LIVEKIT_API_SECRET` 44 ASCII alphanumeric chars; no values printed or committed).
+- **Status:** Real LiveKit Cloud API connectivity, room creation, least-privilege token acceptance, two-participant WebRTC audio/video publish/subscribe (`yourvideo-e2e.spec.ts` **4/4 passed in 28.9s**, virtual media), screen-share track publish/subscribe/render/stop/cleanup (`livekit-screen-and-recovery.spec.ts` **3/3 passed in 21.4s**, synthetic canvas `getDisplayMedia`), unexpected disconnect, and invalid token rejection are **VERIFIED**. Real inbound Cloud HTTP webhook delivery awaits a public staging HTTPS URL.
 
 ## Implemented LiveKit Operations (`LiveKitMediaProvider`)
 | Operation | SDK Call | Notes |

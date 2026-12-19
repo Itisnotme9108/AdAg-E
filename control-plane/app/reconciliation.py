@@ -152,6 +152,8 @@ def reconcile_incomplete_sessions(
         "provider_checked_rooms": 0,
         "provider_errors": 0,
         "provider_drift_participants": 0,
+        "provider_orphan_rooms": [],
+        "provider_missing_active_rooms": [],
     }
 
     expired_rooms = list(
@@ -183,9 +185,24 @@ def reconcile_incomplete_sessions(
         active_rooms = list(
             db.scalars(select(Room).where(Room.status == "active", Room.expires_at > now))
         )
+        local_room_names = {r.provider_room_name for r in active_rooms if r.provider_room_name}
+        provider_room_names: set[str] | None = None
+        try:
+            all_provider_rooms = run_provider_async(provider.list_rooms())
+            provider_room_names = {pr.name for pr in all_provider_rooms}
+            # Non-destructive: report rooms present on provider but absent locally
+            counts["provider_orphan_rooms"] = sorted(
+                name for name in provider_room_names if name not in local_room_names
+            )
+        except MediaProviderError as exc:
+            counts["provider_errors"] += 1
+            logger.warning("Skipping provider room inventory check due to error: %s", exc.code)
+
         for room in active_rooms:
             if not room.provider_room_name:
                 continue
+            if provider_room_names is not None and room.provider_room_name not in provider_room_names:
+                counts["provider_missing_active_rooms"].append(str(room.id))
             has_joined = db.scalar(
                 select(Participant.id).where(
                     Participant.room_id == room.id,

@@ -18,6 +18,14 @@ os.environ["YOURVIDEO_ENV"] = "testing"
 os.environ["MEDIA_PROVIDER"] = "mock"
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", _SQLITE_URL)
 os.environ["REDIS_URL"] = os.environ.get("TEST_REDIS_URL", "redis://127.0.0.1:6399/15")
+# Preserve any explicitly supplied LiveKit Cloud credentials for opt-in integration
+# tests (test_livekit_cloud_integration.py) while keeping unit/API tests isolated on mock.
+if os.environ.get("LIVEKIT_URL"):
+    os.environ.setdefault("YOURVIDEO_INTEG_LIVEKIT_URL", os.environ["LIVEKIT_URL"])
+if os.environ.get("LIVEKIT_API_KEY"):
+    os.environ.setdefault("YOURVIDEO_INTEG_LIVEKIT_API_KEY", os.environ["LIVEKIT_API_KEY"])
+if os.environ.get("LIVEKIT_API_SECRET"):
+    os.environ.setdefault("YOURVIDEO_INTEG_LIVEKIT_API_SECRET", os.environ["LIVEKIT_API_SECRET"])
 os.environ["LIVEKIT_URL"] = ""
 os.environ["LIVEKIT_API_KEY"] = ""
 os.environ["LIVEKIT_API_SECRET"] = ""

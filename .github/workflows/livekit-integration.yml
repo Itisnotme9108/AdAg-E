@@ -1,0 +1,42 @@
+name: LiveKit Cloud Integration Test
+
+# Manual / scheduled only — never blocks PR CI when Cloud secrets are absent.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1" # Weekly Monday 06:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  livekit-cloud-probe:
+    name: LiveKit Cloud Room & Token Verification
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      LIVEKIT_URL: ${{ secrets.LIVEKIT_URL }}
+      LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
+      LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Check secrets configured
+        id: check
+        run: |
+          if [ -n "$LIVEKIT_URL" ] && [ -n "$LIVEKIT_API_KEY" ] && [ -n "$LIVEKIT_API_SECRET" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "LiveKit Cloud secrets not configured — skipping integration probe."
+          fi
+      - name: Install control-plane dependencies
+        if: steps.check.outputs.configured == 'true'
+        working-directory: control-plane
+        run: pip install -e ".[dev]"
+      - name: Run real LiveKit Cloud integration test
+        if: steps.check.outputs.configured == 'true'
+        working-directory: control-plane
+        run: pytest tests/test_livekit_cloud_integration.py -v

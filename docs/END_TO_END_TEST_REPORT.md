@@ -9,28 +9,28 @@ Date: 2026-12-19
 - Database: Portable PostgreSQL `16.6` (`yourvideo`, Alembic head `0006_yourvideo_livekit`, 19 tables)
 - Cache/Coordination: Portable Redis `8.12.1` (`127.0.0.1:6379`)
 - Browser Automation: Playwright + Chromium (`tests\e2e\yourvideo-e2e.spec.ts`, fake audio/video devices enabled)
-- Media Provider Mode: `mock` (LiveKit Cloud credentials unavailable)
+- Media Provider Mode: `livekit` (**real LiveKit Cloud** verified; mock mode used only for unit tests & local control-plane load benchmark)
 
 ## Component Results
 | Check | Command / Target | Result |
 | --- | --- | --- |
 | Backend health | `GET http://127.0.0.1:8000/health` | **PASS** — `{"status":"ok","service":"yourvideo-control-plane"}` |
-| Backend readiness | `GET http://127.0.0.1:8000/ready` | **PASS** — `status: "ready"`, `postgres.ok: true`, `redis.ok: true`, `media_provider: { provider: "mock", ok: true, simulated: true }` |
+| Backend readiness (LiveKit Cloud) | `GET http://127.0.0.1:8000/ready` | **PASS** — `status: "ready"`, `core_ready: true`, `postgres.ok: true`, `redis.ok: true`, `media_provider: { provider: "livekit", ok: true, simulated: false, latency_ms: 417 }` |
+| Provider probe (LiveKit Cloud) | `GET http://127.0.0.1:8000/health/provider` | **PASS** — `status: "ok"`, `provider: "livekit"`, `simulated: false`, `latency_ms: 349` |
 | Alembic migration cycle | `upgrade head` → `downgrade 0005_stage5_billing_plans` → `upgrade head` (PG 16.6) | **PASS** — head `0006_yourvideo_livekit` |
+| Backup & restore round-trip | `infra\scripts\backup-restore-check.ps1` | **PASS** — `BACKUP_RESTORE_OK alembic=0006_yourvideo_livekit plans_restored=3 bytes=210` |
 | Redis live checks | `PING`, `cache_revoked_jti` (`yvid:revoked_jti:*`), `_apply_rate_limit` (`429` on limit 2) | **PASS** — keys cleaned up |
-| Control Plane pytest (PG 16.6) | `test_adapters`, `test_auth_and_projects`, `test_security_and_isolation`, `test_billing_and_quotas`, `test_yourvideo_control_plane` (+ `test_concurrent_joins_respect_room_capacity_pg`), `test_ai_agents`, `test_livekit_cloud_integration` | **25 passed, 1 skipped** (initial 24/1 + new PG concurrency test `7/7 passed` in `4.34s`, 1 Starlette `httpx2` warning) |
-| Legacy `test_rooms_and_tokens.py` (SQLite diagnostic) | `pytest tests/test_rooms_and_tokens.py --tb=short -q` | **7 failed** (all legacy YourVoice contract assertions: expected `audio_only=False`→`422`, retired `/internal/v1/tokens/verify` `404`/`KeyError: 'session_id'`/`'valid'`, `yourvoice_http_requests_total` metric rename, plus SQLite ignoring `SELECT ... FOR UPDATE` on concurrent joins — proven fixed on PG 16.6 via `test_concurrent_joins_respect_room_capacity_pg`) |
+| Control Plane pytest (PG 16.6, mock/unit/hardening) | `test_adapters`, `test_auth_and_projects`, `test_security_and_isolation`, `test_billing_and_quotas`, `test_yourvideo_control_plane`, `test_phase2_hardening`, `test_ai_agents` | **33 passed** (`28.84s`, 1 Starlette `httpx2` warning) |
+| LiveKit Cloud API integration | `pytest tests/test_livekit_cloud_integration.py -v` | **PASS** — **1 passed (`5.48s`)** (`health_check`, `create_room`, `get_room`, `create_participant_token`, `close_room`) |
 | AI runtime pytest | `ai-runtime`: `pytest -q` | **10 passed** (`8.04s`, 1 warning) |
-| LiveKit Cloud authentication | Credential discovery + `https://cloud.livekit.io/` browser check | **BLOCKED** — no `LIVEKIT_*` credentials; redirected to `/login` |
-| LiveKit Cloud room creation | `test_livekit_cloud_integration.py` | **SKIPPED** — blocked on `LIVEKIT_*` credentials |
-| Participant token generation | Real `livekit-api` JWT signing (unit) + Control Plane `/join` (PG 16.6 + Playwright) | **PASS (local)** — `p_<32 hex>`, `roomAdmin=false`, `canUpdateOwnMetadata=false`; Cloud acceptance **BLOCKED** |
-| Browser A connection (LiveKit Cloud) | `yourvideo-e2e.spec.ts` test #4 | **SKIPPED** — blocked on `LIVEKIT_*` credentials |
-| Browser B connection (LiveKit Cloud) | `yourvideo-e2e.spec.ts` test #4 | **SKIPPED** — blocked on `LIVEKIT_*` credentials |
-| Audio/Video publication & remote subscription | `yourvideo-e2e.spec.ts` test #4 | **SKIPPED** — blocked on `LIVEKIT_*` credentials |
-| Reconnection | Unit-tested in `@yourvideo/client-sdk` (`reconnecting`/`reconnected` events); live Cloud reconnect untested | **PASS (unit) / BLOCKED (Cloud)** |
-| Playwright E2E #1 (API lifecycle) | Readiness, room A/V create, cross-tenant `403`, PII `422`, opaque JWT, token revoke, kick by `p_<hex>`, close | **PASS** (`1.5s`) |
-| Playwright E2E #2 (Playground UI) | `:5173` online, Quick Setup creates room + mints token, refuses `mock://` with `SIMULATED_PROVIDER`, 0 console errors | **PASS** (`3.1s`) |
-| Playwright E2E #3 (Developer Console UI) | `:5174` `/login` redirect, register, `Control Ready`, create project, `yvid_live_` key, revoke → `401`, diagnostics/events navigation, 0 console errors | **PASS** (`3.3s`) |
+| Playwright E2E (Full 4/4, LiveKit Cloud) | `npx.cmd playwright test yourvideo-e2e.spec.ts --reporter=list` | **PASS** — **4 passed (`28.9s`)**: #1 API lifecycle on real LiveKit Cloud (`7.6s`), #2 Playground UI (`3.4s`), #3 Console UI (`2.9s`), #4 Two-participant real LiveKit Cloud A/V (`13.4s`) |
+| Browser A & B two-way A/V (virtual media) | Test #4 inside `yourvideo-e2e.spec.ts` | **PASS** — both connected, saw each other, received live remote `<video>` (`320×180`, `readyState: 4`, `tracks: ["live"]`) and live remote `<audio>` (`paused: false`, `tracks: ["live"]`), mute toggle propagated, Bob disconnect propagated, room closed |
+| Screen-share E2E (synthetic canvas `getDisplayMedia`) | `tests/e2e/livekit-screen-and-recovery.spec.ts` #1 | **PASS (`14.7s`)** — Alice shared animated canvas track via real LiveKit Cloud; Bob rendered `Alice (screen_share)` at `320×180`, `readyState: 4`, `tracks: ["live"]`; stopping share removed tile (`count == 0`); abrupt `ctxBob.close()` removed Bob on Alice |
+| Failure recovery — Invalid LiveKit token | `livekit-screen-and-recovery.spec.ts` #2 | **PASS (`5.2s`)** — Playground UI moved to `error` with visible error banner |
+| Failure recovery — Invalid webhook signature | `livekit-screen-and-recovery.spec.ts` #3 | **PASS (`50 ms`)** — `POST /v1/webhooks/livekit` returned HTTP `401` |
+| Failure recovery — Redis outage & recovery | Stop Redis → probe `/health`, `/ready`, `/v1/auth/login` → restart Redis | **PASS** — Redis down: `/health: 200`, `/ready: 503` (`redis_ok: False`), `/v1/auth/login: 401` (in-process fallback, no `500`); Redis restarted: `/ready: 200` (`provider: livekit`, `latency_ms: 355`) |
+| Failure recovery — Backend restart persistence | Create room → kill/restart `uvicorn` → `GET` & close room | **PASS** — room persisted in PG 16.6 and deleted cleanly on LiveKit Cloud |
+| Platform DSN normalizer | `postgres://` & `postgresql://` → `postgresql+psycopg://` | **PASS** |
 | SDK (`@yourvideo/client-sdk`) | `typecheck`, `build`, `vitest run` | **PASS** (**6/6 tests**, `1.31s`) |
 | Frontend (`@yourvideo/frontend`) | `typecheck`, `vite build` | **PASS** (non-blocking >500 kB chunk warning) |
 | Playground (`@yourvideo/playground`) | `typecheck`, `vite build` | **PASS** (`6.04s`, non-blocking >500 kB chunk warning) |
@@ -47,7 +47,14 @@ Date: 2026-12-19
 - Deleted Redis self-test keys (`yvid:revoked_jti:*`, `yvid:ratelimit:selftest:*`).
 - Stopped FastAPI (`:8000`), Playground (`:5173`), Frontend (`:5174`), Redis (`:6379`), and PostgreSQL (`:5432`).
 
-## Remaining Blockers
-1. Real LiveKit Cloud credentials (`LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`) are not present in the environment, and no authenticated browser session exists at `https://cloud.livekit.io/`.
-2. Physical microphone/camera hardware is not tested (Playwright uses virtual fake media devices when Cloud credentials are supplied).
-3. Docker is not installed locally, so `docker-compose.yml` / `docker-compose.staging.yml` builds were not executed.
+## Remaining Blockers / Pending Manual Validation
+1. **Staging deployment (public HTTPS backend):** awaiting hosting choice/approval (e.g., Render Blueprint `render.yaml` + optional free Netlify sites for `frontend/` and `playground/`).
+2. **Real inbound LiveKit Cloud HTTP webhook callbacks:** requires the public staging HTTPS URL pointing to `POST /v1/webhooks/livekit` (synthetic invalid-signature test passed locally with `401`).
+3. **Physical microphone/camera hardware & OS screen-picker dialog:** automated Playwright used Chromium virtual devices and a synthetic canvas `getDisplayMedia` stream — physical device testing remains **pending manual validation** (see checklist below).
+4. **Docker build verification:** Docker is not installed locally; remote Docker build runs on Render/GitHub Actions once pushed.
+
+## Guided Physical-Device Manual Checklist (Pending)
+1. Open Playground in two real browsers/devices (laptop + phone or two tabs with real mic/cam).
+2. Join the same room → grant browser mic/camera prompts → enable mic & camera on both.
+3. Confirm real voice audio (wear headphones to prevent echo) and live camera video on both peers.
+4. Test **Mute/Unmute**, **Stop/Enable Camera**, **Microphone/Camera device dropdown switch**, **Share Screen** (pick a real window/tab → verify remote sees it → stop sharing → verify remote tile disappears), **Permission Denial** (block mic once → confirm clear error without crashing), and **Network toggle** (brief offline/online → verify reconnect banner).

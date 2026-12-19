@@ -65,6 +65,11 @@ from app.security import (
     sanitize_display_name,
 )
 from app.webhooks import enqueue_webhook_event
+from app.routers.observability import (
+    record_provider_error,
+    record_room_create_failure,
+    record_token_issue_failure,
+)
 
 logger = logging.getLogger("yourvideo.rooms")
 router = APIRouter(prefix="/v1/rooms", tags=["rooms"], dependencies=[Depends(enforce_rate_limit)])
@@ -282,6 +287,8 @@ def create_room(
             )
         )
     except MediaProviderError as exc:
+        record_room_create_failure()
+        record_provider_error()
         raise _translate_provider_http_error(exc) from exc
 
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=payload.ttl_seconds)
@@ -326,6 +333,8 @@ def create_room(
 @router.get("", response_model=list[RoomResponse])
 def list_rooms(
     project_id: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> list[RoomResponse]:
@@ -333,7 +342,11 @@ def list_rooms(
         project = resolve_authorized_project(db, ctx, project_id)
         rooms = list(
             db.scalars(
-                select(Room).where(Room.project_id == project.id).order_by(Room.created_at.desc())
+                select(Room)
+                .where(Room.project_id == project.id)
+                .order_by(Room.created_at.desc())
+                .limit(limit)
+                .offset(offset)
             )
         )
     else:
@@ -345,6 +358,8 @@ def list_rooms(
                     select(Room)
                     .where(Room.project_id == project.id)
                     .order_by(Room.created_at.desc())
+                    .limit(limit)
+                    .offset(offset)
                 )
             )
         else:
@@ -354,6 +369,8 @@ def list_rooms(
                     .join(Project, Room.project_id == Project.id)
                     .where(Project.owner_id == ctx.user.id)
                     .order_by(Room.created_at.desc())
+                    .limit(limit)
+                    .offset(offset)
                 )
             )
 
@@ -531,6 +548,8 @@ def _issue_participant_token(
             ttl_seconds=ttl,
         )
     except MediaProviderError as exc:
+        record_token_issue_failure()
+        record_provider_error()
         raise _translate_provider_http_error(exc) from exc
 
     jti = uuid.uuid4().hex
@@ -1017,6 +1036,8 @@ def update_room(
 def list_room_participants(
     room_id: uuid.UUID,
     participant_status: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> list[ParticipantResponse]:
@@ -1024,7 +1045,7 @@ def list_room_participants(
     stmt = select(Participant).where(Participant.room_id == room.id)
     if participant_status is not None:
         stmt = stmt.where(Participant.status == participant_status)
-    rows = list(db.scalars(stmt.order_by(Participant.created_at.asc())))
+    rows = list(db.scalars(stmt.order_by(Participant.created_at.asc()).limit(limit).offset(offset)))
     return [_to_participant_response(p) for p in rows]
 
 

@@ -1,0 +1,10 @@
+# Netlify static build config for YourVideo Developer Console (frontend/)
+[build]
+  base = "frontend"
+  command = "npm ci && npm run build"
+  publish = "dist"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

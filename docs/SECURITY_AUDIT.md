@@ -22,9 +22,17 @@ Static source/bundle scans, configuration validation review, backend authorizati
 | Playground reconnect bug | Found & fixed `useEffect` dependency bug in `playground/src/components/MediaRoom.tsx` where selecting a mic/cam device triggered `leave()` cleanup. | **Fixed** |
 | Webhook authenticity & idempotency | `POST /v1/webhooks/livekit` verifies raw body SHA-256 signature via official `WebhookReceiver(TokenVerifier)` and deduplicates via `uq_provider_webhook_event(provider_name, provider_event_id)`. Invalid signatures return `401`. | **Pass** |
 | Redis outage & rate limiting | Verified live Redis 8.12.1 `yvid:revoked_jti:*` caching and `yvid:ratelimit:*` `429` enforcement, plus in-process fallback test during Redis outage. | **Pass** |
+| Request size limit (Phase 2) | Added `max_request_body_bytes` (default 1 MiB) middleware returning HTTP `413 Content Too Large`. Verified in `test_phase2_hardening.py`. | **Pass** |
+| Security headers & HSTS (Phase 2) | Added `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, production `Strict-Transport-Security`, and `Cache-Control: no-store` on `/v1/auth`, `/join`, `/tokens`, and `/api-keys`. | **Pass** |
+| Brute-force auth protection (Phase 2) | Added `yvid:authfail:<ip>:<bucket>` rate limiter (`auth_failure_limit_per_minute`, default 30) on failed `X-API-Key` and `Bearer` JWT attempts. Verified returning `429` in `test_phase2_hardening.py`. | **Pass** |
+| Structured log redaction (Phase 2) | Added `SecretRedactingFilter` in `logging_utils.py` masking `yvid_live_*`, `yvid_sec_*`, `Bearer` tokens, JWTs (`eyJ...`), and secret/password key-value pairs. | **Pass** |
+| LiveKit credential check (Phase 2) | Verified `.env` now holds valid ASCII alphanumeric `LIVEKIT_API_KEY` (15 chars) and `LIVEKIT_API_SECRET` (44 chars) after earlier masked bullet copy was replaced; authenticated LiveKit Cloud probe passed (`test_livekit_cloud_integration.py`). No secret values were logged or committed. | **Pass** |
+| Unprivileged container (Phase 2) | Updated `control-plane/Dockerfile` to install missing `livekit-api`/`opentelemetry-api` and run as non-root user `yourvideo`. | **Fixed** |
+| Global exception sanitization (Phase 2) | Added FastAPI global exception handler returning `{"detail":"Internal server error","trace_id":...}` without stack traces. | **Pass** |
+| Extended cross-project isolation (Phase 2) | Verified `403` across `PATCH /rooms`, `join`, `revoke`, `kick`, `bans`, `webhooks`, and `usage/export` in `test_phase2_hardening.py` on PG 16.6. | **Pass** |
 
 ## Open Security / Operational Items
-1. Root `.env` still holds legacy YourVoice dev defaults — replace from `.env.example` with fresh random secrets before staging/production.
-2. LiveKit Cloud webhook signature verification against real signed LiveKit Cloud HTTP callbacks has not yet been tested externally (blocked on LiveKit Cloud credentials).
+1. Real LiveKit Cloud webhook signature verification against live signed Cloud HTTP callbacks awaits a public staging HTTPS endpoint pointing to `POST /v1/webhooks/livekit`.
+2. Verify `d:\Video API\tests\e2e\test-results` remains excluded from Git (cleared after fixing test #4 teardown).
 3. `frontend/` and `playground/` use Vite dev servers locally; production builds should be served behind TLS (e.g., Caddy) with CSP headers and no `VITE_*` secrets.
 4. Legacy `control-plane/tests/test_rooms_and_tokens.py` and `media-plane/` remain on disk as deprecated references with zero active imports; remove them once staging verification completes.

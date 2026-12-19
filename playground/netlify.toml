@@ -1,0 +1,10 @@
+# Netlify static build config for YourVideo Developer Playground (playground/)
+# Note: playground imports @yourvideo/client-sdk via file:../sdk so base stays repo root.
+[build]
+  command = "cd sdk && npm ci && npm run build && cd ../playground && npm ci && npm run build"
+  publish = "playground/dist"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

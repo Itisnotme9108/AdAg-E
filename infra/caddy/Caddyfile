@@ -6,6 +6,18 @@
 {$STAGING_DOMAIN:localhost} {
 	tls {$CADDY_TLS_DIRECTIVE:internal}
 
+	request_body {
+		max_size 2MB
+	}
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
 	# Never expose internal Control Plane endpoints on public ingress
 	handle /internal/* {
 		respond "Forbidden" 403
@@ -16,8 +28,8 @@
 		respond "Forbidden" 403
 	}
 
-	# Control Plane REST API, LiveKit webhooks, health, and OpenAPI docs
-	@control_api path /v1/* /health /ready /docs* /openapi.json /redoc*
+	# Control Plane REST API, LiveKit webhooks, health probes, and OpenAPI docs
+	@control_api path /v1/* /health /health/* /ready /docs* /openapi.json /redoc*
 	handle @control_api {
 		reverse_proxy control-plane:8000
 	}

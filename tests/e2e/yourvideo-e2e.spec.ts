@@ -258,6 +258,7 @@ test.describe("YourVideo Full-Stack E2E (PostgreSQL + Redis + FastAPI + UIs)", (
   }: {
     browser: Browser;
   }) => {
+    test.setTimeout(90_000);
     test.skip(
       !IS_LIVEKIT_CLOUD,
       "LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET are not configured; real LiveKit Cloud WebRTC E2E cannot run."
@@ -309,48 +310,68 @@ test.describe("YourVideo Full-Stack E2E (PostgreSQL + Redis + FastAPI + UIs)", (
     };
 
     const alice = await openAndJoin("Alice", aliceTok);
+    console.log("E2E: Alice connected & enabled mic+cam");
     const bob = await openAndJoin("Bob", bobTok);
+    console.log("E2E: Bob connected & enabled mic+cam");
 
     try {
-      await expect(alice.page.getByText("Bob")).toBeVisible({ timeout: 15_000 });
-      await expect(bob.page.getByText("Alice")).toBeVisible({ timeout: 15_000 });
+      await expect(alice.page.getByText("Bob", { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+      await expect(bob.page.getByText("Alice", { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+      console.log("E2E: Both peers visible to each other");
 
-      for (const p of [alice.page, bob.page]) {
+      for (const [label, p] of [
+        ["Alice", alice.page],
+        ["Bob", bob.page]
+      ] as const) {
         await expect
           .poll(
-            async () =>
-              p.evaluate(() => {
+            async () => {
+              const info = await p.evaluate(() => {
                 const videos = Array.from(document.querySelectorAll("video")).filter(
                   (v) => v.getAttribute("data-testid") !== "local-video"
                 );
                 const audios = Array.from(document.querySelectorAll("audio"));
-                const hasLiveVideo = videos.some((v) => {
+                const videoDetails = videos.map((v) => {
                   const s = v.srcObject as MediaStream | null;
-                  return Boolean(
-                    s &&
-                      s.getVideoTracks().some((t) => t.readyState === "live") &&
-                      v.videoWidth > 0
-                  );
+                  return {
+                    w: v.videoWidth,
+                    h: v.videoHeight,
+                    readyState: v.readyState,
+                    tracks: s ? s.getVideoTracks().map((t) => t.readyState) : []
+                  };
                 });
-                const hasLiveAudio = audios.some((a) => {
+                const audioDetails = audios.map((a) => {
                   const s = a.srcObject as MediaStream | null;
-                  return Boolean(s && s.getAudioTracks().some((t) => t.readyState === "live"));
+                  return {
+                    paused: a.paused,
+                    tracks: s ? s.getAudioTracks().map((t) => t.readyState) : []
+                  };
                 });
-                return hasLiveVideo && hasLiveAudio;
-              }),
-            { timeout: 25_000, intervals: [500] }
+                const hasLiveVideo = videoDetails.some(
+                  (v) => v.tracks.includes("live") && v.w > 0
+                );
+                const hasLiveAudio = audioDetails.some((a) => a.tracks.includes("live"));
+                return { hasLiveVideo, hasLiveAudio, videoDetails, audioDetails };
+              });
+              console.log(`E2E poll ${label}:`, JSON.stringify(info));
+              return info.hasLiveVideo && info.hasLiveAudio;
+            },
+            { timeout: 25_000, intervals: [1500] }
           )
           .toBe(true);
       }
+      console.log("E2E: Bidirectional live remote audio + video (videoWidth > 0) VERIFIED!");
 
       // Mute toggle and disconnect propagation
       await alice.page.getByTestId("mic-btn").click();
-      await expect(bob.page.getByText(/mic:off/)).toBeVisible({ timeout: 10_000 });
+      await expect(bob.page.getByText(/mic:off/).first()).toBeVisible({ timeout: 10_000 });
+      console.log("E2E: Alice mute propagated to Bob");
       await bob.page.getByTestId("leave-btn").click();
-      await expect(alice.page.getByText("Bob")).toBeHidden({ timeout: 15_000 });
+      await expect(alice.page.getByText("Bob", { exact: true })).toHaveCount(0, { timeout: 15_000 });
+      console.log("E2E: Bob disconnect propagated to Alice");
     } finally {
-      await alice.page.getByTestId("leave-btn").click().catch(() => {});
-      await bob.page.getByTestId("leave-btn").click().catch(() => {});
+      await alice.page.getByTestId("leave-btn").click({ timeout: 3000 }).catch(() => {});
+      await bob.page.getByTestId("leave-btn").click({ timeout: 3000 }).catch(() => {});
       await alice.ctx.close();
       await bob.ctx.close();
       await fetch(`${CONTROL_API_URL}/v1/rooms/${room.id}/close`, {

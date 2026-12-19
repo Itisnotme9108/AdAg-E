@@ -16,9 +16,16 @@ import pytest
 from app.adapters.livekit import LiveKitMediaProvider
 from app.adapters.media_provider import ProviderPermissions
 
-_URL = os.environ.get("LIVEKIT_URL", "").strip()
-_KEY = os.environ.get("LIVEKIT_API_KEY", "").strip()
-_SECRET = os.environ.get("LIVEKIT_API_SECRET", "").strip()
+_URL = (
+    os.environ.get("YOURVIDEO_INTEG_LIVEKIT_URL") or os.environ.get("LIVEKIT_URL", "")
+).strip()
+_KEY = (
+    os.environ.get("YOURVIDEO_INTEG_LIVEKIT_API_KEY") or os.environ.get("LIVEKIT_API_KEY", "")
+).strip()
+_SECRET = (
+    os.environ.get("YOURVIDEO_INTEG_LIVEKIT_API_SECRET")
+    or os.environ.get("LIVEKIT_API_SECRET", "")
+).strip()
 
 pytestmark = pytest.mark.skipif(
     not (_URL and _KEY and _SECRET),

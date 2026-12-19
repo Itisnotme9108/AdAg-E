@@ -154,6 +154,10 @@ class MediaProvider(ABC):
     async def get_room(self, *, room_name: str) -> ProviderRoom | None:
         raise NotImplementedError
 
+    async def list_rooms(self) -> list[ProviderRoom]:
+        """Lists active provider rooms (used for non-destructive orphan drift detection)."""
+        return []
+
     @abstractmethod
     async def close_room(self, *, room_name: str) -> bool:
         raise NotImplementedError

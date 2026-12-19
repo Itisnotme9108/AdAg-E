@@ -176,7 +176,15 @@ class AuthContext:
     api_key: ProjectApiKey | None
 
 
+def _record_auth_failure(request: Request | None) -> None:
+    if request is None:
+        return
+    settings = get_settings()
+    _apply_rate_limit(request, "authfail", settings.auth_failure_limit_per_minute)
+
+
 def get_auth_context(
+    request: Request,
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     db: Session = Depends(get_db),
@@ -184,6 +192,7 @@ def get_auth_context(
     if x_api_key is not None:
         raw_key = x_api_key.strip()
         if not raw_key:
+            _record_auth_failure(request)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or revoked API key",
@@ -191,6 +200,7 @@ def get_auth_context(
         key_hash = hmac_hash(raw_key)
         api_key = db.scalar(select(ProjectApiKey).where(ProjectApiKey.key_hash == key_hash))
         if not api_key or api_key.status != "active" or api_key.revoked_at is not None:
+            _record_auth_failure(request)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or revoked API key",
@@ -227,6 +237,7 @@ def get_auth_context(
                 options={"require": ["exp", "iat", "sub", "type"]},
             )
         except jwt.PyJWTError as exc:
+            _record_auth_failure(request)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=f"Invalid bearer token: {exc}",

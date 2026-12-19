@@ -1,0 +1,146 @@
+name: YourVideo CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-tests:
+    name: Control Plane (PostgreSQL 16 + Redis 7 + Mock Provider)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: yourvideo
+          POSTGRES_PASSWORD: yourvideo_ci_pass
+          POSTGRES_DB: yourvideo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U yourvideo -d yourvideo_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      YOURVIDEO_ENV: testing
+      MEDIA_PROVIDER: mock
+      DATABASE_URL: postgresql+psycopg://yourvideo:yourvideo_ci_pass@127.0.0.1:5432/yourvideo_test
+      TEST_DATABASE_URL: postgresql+psycopg://yourvideo:yourvideo_ci_pass@127.0.0.1:5432/yourvideo_test
+      REDIS_URL: redis://127.0.0.1:6379/0
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install control-plane dependencies
+        working-directory: control-plane
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Bytecode & syntax check
+        run: python -m compileall -q control-plane/app ai-runtime/app
+      - name: Dependency check
+        run: pip check
+      - name: Run Alembic upgrade / downgrade / re-upgrade cycle
+        working-directory: control-plane
+        run: |
+          alembic upgrade head
+          alembic downgrade 0005_stage5_billing_plans
+          alembic upgrade head
+      - name: Run backend test suite (no LiveKit Cloud credentials required)
+        working-directory: control-plane
+        run: |
+          pytest \
+            tests/test_adapters.py \
+            tests/test_auth_and_projects.py \
+            tests/test_security_and_isolation.py \
+            tests/test_billing_and_quotas.py \
+            tests/test_yourvideo_control_plane.py \
+            tests/test_phase2_hardening.py \
+            tests/test_ai_agents.py \
+            -v
+
+  ai-runtime-tests:
+    name: AI Runtime Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install ai-runtime dependencies
+        working-directory: ai-runtime
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run ai-runtime tests
+        working-directory: ai-runtime
+        run: pytest -q
+
+  sdk-frontend-playground:
+    name: SDK, Frontend, and Playground Builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Typecheck, build, and test @yourvideo/client-sdk
+        working-directory: sdk
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
+      - name: Typecheck and build @yourvideo/frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Typecheck and build @yourvideo/playground
+        working-directory: playground
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Security check — ensure no secrets or server keys in dist/
+        run: |
+          if grep -rnE "dev-yourvideo-|yvid_live_|BEGIN PRIVATE KEY|yourvoice_dev_pass" frontend/dist playground/dist sdk/dist; then
+            echo "ERROR: Sensitive pattern found in built client bundles"
+            exit 1
+          fi
+          echo "Client bundle secret scan passed."
+      - name: Dependency audit (runtime deps)
+        run: |
+          (cd sdk && npm audit --omit=dev --audit-level=high) || true
+          (cd frontend && npm audit --omit=dev --audit-level=high) || true
+          (cd playground && npm audit --omit=dev --audit-level=high) || true
+
+  docker-compose-validate:
+    name: Validate Docker Compose Configs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose files
+        env:
+          STAGING_DOMAIN: staging.yourvideo.example.com
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.staging.yml config --quiet

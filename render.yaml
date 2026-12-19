@@ -1,0 +1,75 @@
+# Render Blueprint for YourVideo Staging (Strictly FREE tier — GitHub-native remote Docker build)
+# Verified against Render Blueprint spec: every resource explicitly sets `plan: free`.
+#
+# Free-tier limits documented:
+# - yourvideo-staging-db (Postgres 16, free): 1 GB storage, 100 connections, EXPIRES/DELETED after 30 days.
+#   Treat as temporary staging storage; export with pg_dump before expiry (see docs/STAGING_DEPLOYMENT.md).
+# - yourvideo-staging-redis (Key Value, free): 25 MB RAM, 50 connections, volatile/ephemeral (no persistence).
+#   Verified safe: YourVideo stores ONLY TTL-bounded rate-limit/authfail counters and revocation cache hints in Redis.
+# - yourvideo-staging-api (Web Docker, free): spins down after 15 min idle (~30-60s cold start).
+
+databases:
+  - name: yourvideo-staging-db
+    databaseName: yourvideo_staging
+    user: yourvideo_staging
+    postgresMajorVersion: "16"
+    region: oregon
+    plan: free
+
+services:
+  - type: keyvalue
+    name: yourvideo-staging-redis
+    region: oregon
+    plan: free
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []
+
+  - type: web
+    name: yourvideo-staging-api
+    runtime: docker
+    rootDir: control-plane
+    dockerfilePath: ./Dockerfile
+    region: oregon
+    plan: free
+    branch: staging-deploy
+    healthCheckPath: /ready
+    envVars:
+      - key: YOURVIDEO_ENV
+        value: staging
+      - key: STRUCTURED_LOGS
+        value: "true"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: MEDIA_PROVIDER
+        value: livekit
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_MAX_OVERFLOW
+        value: "5"
+      - key: REDIS_MAX_CONNECTIONS
+        value: "10"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: yourvideo-staging-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: yourvideo-staging-redis
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: TOKEN_SIGNING_SECRET
+        generateValue: true
+      - key: API_KEY_PEPPER
+        generateValue: true
+      - key: INTERNAL_API_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://yourvideo-staging-console.netlify.app,https://yourvideo-staging-playground.netlify.app
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false

@@ -78,7 +78,7 @@ def create_webhook(
         validated_url = ensure_webhook_url_allowed(payload.url)
         validated_events = validate_events_list(payload.events)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
     secret = generate_webhook_secret()
     ep = WebhookEndpoint(
@@ -155,7 +155,7 @@ def update_webhook(
         if payload.events is not None:
             ep.events = validate_events_list(payload.events)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
     if payload.status is not None:
         ep.status = payload.status

@@ -20,6 +20,7 @@ from app.audit import record_audit_log
 from app.db import get_db
 from app.models import MediaSession, Participant, ProviderWebhookEvent as WebhookEventRow, Room, RoomSession
 from app.reconciliation import finalize_media_session_and_usage
+from app.routers.observability import record_webhook_failure
 from app.security import revoke_room_tokens
 from app.webhooks import enqueue_webhook_event
 
@@ -383,6 +384,7 @@ async def ingest_livekit_webhook(
             detail=str(exc),
         ) from exc
     except MediaProviderAuthError as exc:
+        record_webhook_failure()
         logger.warning("Rejected invalid LiveKit webhook signature")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -43,8 +43,10 @@ _settings = get_settings()
 _is_sqlite = _settings.database_url.startswith("sqlite")
 _engine_kwargs: dict[str, Any] = {"pool_pre_ping": True}
 if not _is_sqlite:
-    _engine_kwargs["pool_size"] = 10
-    _engine_kwargs["max_overflow"] = 20
+    _engine_kwargs["pool_size"] = _settings.db_pool_size
+    _engine_kwargs["max_overflow"] = _settings.db_max_overflow
+    _engine_kwargs["pool_timeout"] = _settings.db_pool_timeout_seconds
+    _engine_kwargs["pool_recycle"] = _settings.db_pool_recycle_seconds
 else:
     _engine_kwargs["connect_args"] = {"check_same_thread": False}
 

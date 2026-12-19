@@ -1,0 +1,55 @@
+name: YourVideo Release Promotion
+
+# Safe staged promotion: staging requires passing CI; production ALWAYS requires manual approval.
+on:
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Target deployment environment"
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+jobs:
+  build-images:
+    name: Build & Validate Release Images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Control Plane image
+        run: docker build -t yourvideo-control-plane:release ./control-plane
+      - name: Build Frontend Console image
+        run: docker build -f frontend/Dockerfile -t yourvideo-frontend:release .
+      - name: Build Playground image
+        run: docker build -f playground/Dockerfile -t yourvideo-playground:release .
+
+  deploy-staging:
+    name: Deploy to Staging (approval gate via GitHub Environment)
+    needs: build-images
+    if: inputs.target_env == 'staging'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run staging deployment hook
+        run: |
+          echo "Configure your staging deploy target (Render/Fly/ECS/VM) in this job before enabling."
+          echo "Required sequence: 1) alembic upgrade head  2) deploy control-plane  3) verify /ready & /health/provider  4) deploy UI bundles."
+
+  deploy-production:
+    name: Deploy to Production (manual approval required)
+    needs: build-images
+    if: inputs.target_env == 'production'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run production deployment hook
+        run: |
+          echo "Production deployments are intentionally gated behind GitHub Environment 'production' required reviewers."
+          echo "Never auto-deploy production without verified staging smoke tests."

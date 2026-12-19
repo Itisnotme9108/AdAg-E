@@ -74,7 +74,20 @@ class Settings(BaseSettings):
     room_default_ttl_seconds: int = 7200
     rate_limit_requests_per_minute: int = 120
     auth_rate_limit_requests_per_minute: int = 60
+    auth_failure_limit_per_minute: int = 30
+    max_request_body_bytes: int = 1_048_576
     reconcile_stale_seconds: int = 120
+    structured_logs: bool = True
+
+    # Database pool tuning (PostgreSQL)
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_timeout_seconds: int = 10
+    db_pool_recycle_seconds: int = 1800
+
+    # Redis pool tuning
+    redis_socket_timeout_seconds: float = 2.0
+    redis_max_connections: int = 50
 
     cors_origins: str = (
         "http://127.0.0.1:5173,http://localhost:5173,"
@@ -137,6 +150,12 @@ class Settings(BaseSettings):
             raise ValueError("LIVEKIT_REQUEST_TIMEOUT_SECONDS must be > 0")
         if self.livekit_empty_timeout_seconds < 0:
             raise ValueError("LIVEKIT_EMPTY_TIMEOUT_SECONDS must be >= 0")
+
+        # Normalize platform-provided postgres:// / postgresql:// DSNs to psycopg3 driver
+        if self.database_url.startswith("postgres://"):
+            self.database_url = "postgresql+psycopg://" + self.database_url[len("postgres://"):]
+        elif self.database_url.startswith("postgresql://"):
+            self.database_url = "postgresql+psycopg://" + self.database_url[len("postgresql://"):]
 
         if not (
             self.database_url.startswith("postgresql")

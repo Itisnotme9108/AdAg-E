@@ -11,19 +11,23 @@ Repository: `d:\Video API` (`main` tracking `https://github.com/Itisnotme9108/Ad
 | PostgreSQL connection | **Verified** | Portable PostgreSQL 16.6 installed via fixed `setup-windows-infra.ps1`; `yourvideo` DB has all 19 tables; `/ready` reported `"postgres":{"ok":true}` |
 | Alembic migrations (`0001`→`0006`) | **Verified** | Tested `upgrade head` → `downgrade 0005_stage5_billing_plans` → `upgrade head` on PostgreSQL 16.6; head is `0006_yourvideo_livekit` |
 | Redis connection | **Verified** | Portable Redis 8.12.1 returned `PONG`; live `yvid:revoked_jti:*` caching and `yvid:ratelimit:*` HTTP `429` enforcement verified; `/ready` reported `"redis":{"ok":true}` |
-| Real LiveKit authentication | **Blocked** | No `LIVEKIT_URL`/`LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET` in env/CLI/config; `https://cloud.livekit.io/` redirected to `/login` (no authenticated browser session) |
-| LiveKit room creation | **Blocked (mock verified)** | Mocked `LiveKitAPI` + `MockMediaProvider` verified on PostgreSQL 16.6; real LiveKit Cloud `create_room` blocked pending credentials |
-| Participant token generation | **Verified (crypto) / Blocked (Cloud)** | Real `livekit-api==2.1.0` JWT minting & `WebhookReceiver` SHA-256 verification tested locally; opaque `p_<hex>` identity, short TTL, zero admin grants verified; live Cloud acceptance blocked pending credentials |
-| Browser A connects | **Blocked** | LiveKit Cloud credentials unavailable; Playground verified to connect to Control Plane and refuse `mock://` loudly (`SIMULATED_PROVIDER`) |
-| Browser B connects | **Blocked** | Same external blocker (`LIVEKIT_*` credentials) |
-| Audio publication | **Blocked** | Same external blocker (`LIVEKIT_*` credentials) |
-| Video publication | **Blocked** | Same external blocker (`LIVEKIT_*` credentials) |
-| Remote audio/video subscription | **Blocked** | Same external blocker (`LIVEKIT_*` credentials) |
-| Participant lifecycle | **Verified (API/DB/mock)** | Create, join, opaque identity, PII rejection (`422`), permission update, token revoke, kick by UUID/external ID/opaque `p_<hex>`, ban, close tested on PostgreSQL 16.6 |
+| Real LiveKit authentication | **Verified** | `test_livekit_cloud_integration.py` **1 passed (`5.48s`)**; `/ready` & `/health/provider` returned `provider: "livekit", ok: true, simulated: false` (`349–417 ms`) |
+| LiveKit room creation | **Verified (LiveKit Cloud)** | Real room create, lookup, and delete executed on LiveKit Cloud via `test_livekit_cloud_integration.py` and Playwright E2E tests #1 and #4 |
+| Participant token generation | **Verified (LiveKit Cloud)** | Real `livekit-api==2.1.0` JWTs accepted by LiveKit Cloud for both Alice and Bob; opaque `p_<hex>` identity, `roomAdmin=false`, `canUpdateOwnMetadata=false` |
+| Browser A connects | **Verified (LiveKit Cloud)** | Playwright Chromium context A connected to LiveKit Cloud via `@yourvideo/client-sdk` (`yourvideo-e2e.spec.ts` #4) |
+| Browser B connects | **Verified (LiveKit Cloud)** | Playwright Chromium context B connected to LiveKit Cloud via `@yourvideo/client-sdk` (`yourvideo-e2e.spec.ts` #4) |
+| Audio publication | **Verified (virtual device)** | Fake mic published from both browser contexts to LiveKit Cloud |
+| Video publication | **Verified (virtual device)** | Fake camera published from both browser contexts to LiveKit Cloud |
+| Remote audio/video subscription | **Verified (virtual device)** | Both browsers received live remote `<video>` (`320×180`, `readyState: 4`, `tracks: ["live"]`) and live remote `<audio>` (`paused: false`, `tracks: ["live"]`); mute toggle and disconnect propagated cleanly |
+| Participant lifecycle | **Verified (LiveKit Cloud + PG 16.6)** | Create, join, opaque identity, PII rejection (`422`), permission update, token revoke, kick by UUID/external ID/opaque `p_<hex>`, ban, close tested against live LiveKit Cloud + PG 16.6 |
 | SDK builds | **Verified** | `@yourvideo/client-sdk`: `typecheck`, `build`, and `vitest` **6/6 passed** |
 | Frontend builds | **Verified** | `@yourvideo/frontend`: `typecheck` and `vite build` passed (non-blocking >500 kB chunk warning) |
 | Playground builds | **Verified** | `@yourvideo/playground`: `typecheck` and `vite build` passed (non-blocking >500 kB chunk warning) |
-| Automated integration tests | **Verified (local) / Skipped (Cloud)** | `control-plane` pytest on PostgreSQL 16.6: **25 passed, 1 skipped** (includes `test_concurrent_joins_respect_room_capacity_pg`); `ai-runtime` pytest: **10 passed**; Playwright `yourvideo-e2e.spec.ts`: **3 passed, 1 skipped** |
+| Screen sharing (synthetic canvas E2E) | **Verified (LiveKit Cloud)** | `livekit-screen-and-recovery.spec.ts` #1 (**PASS `14.7s`**): remote `Alice (screen_share)` rendered at `320×180`, `readyState: 4`, removed on stop (`count == 0`). OS desktop picker remains **pending manual validation** |
+| Failure recovery (invalid token, webhook 401, Redis outage, backend restart, abrupt disconnect) | **Verified** | All 5 scenarios tested and passing against live PG 16.6, Redis 8.12.1, and LiveKit Cloud |
+| Physical microphone/camera hardware | **Pending manual validation** | Automated tests used Chromium virtual media devices |
+| Staging backend / HTTPS / real inbound Cloud webhooks | **Pending host approval** | `render.yaml`, `frontend/netlify.toml`, and `playground/netlify.toml` ready; no paid resources created |
+| Automated integration tests | **Verified** | `control-plane` pytest on PostgreSQL 16.6: **33 passed** (mock/unit/hardening) + **1 passed** (`test_livekit_cloud_integration.py`); `ai-runtime` pytest: **10 passed**; Playwright `yourvideo-e2e.spec.ts`: **4 passed (`28.9s`)**; `livekit-screen-and-recovery.spec.ts`: **3 passed (`21.4s`)** |
 | Legacy `test_rooms_and_tokens.py` | **7 failed (retired contract)** | Left intact for audit; all 7 assert retired YourVoice `mediasoup`/metrics/`/internal/v1/tokens/verify` contracts or hit SQLite's `FOR UPDATE` no-op (see [END_TO_END_TEST_REPORT.md](./END_TO_END_TEST_REPORT.md)) |
 | Security checks | **Completed** | See [SECURITY_AUDIT.md](./SECURITY_AUDIT.md) — 0 leaked secrets in `dist/` bundles or Git history |
 
@@ -37,5 +41,7 @@ Repository: `d:\Video API` (`main` tracking `https://github.com/Itisnotme9108/Ad
 7. **`tests/e2e/package.json` & `tests/e2e/yourvideo-e2e.spec.ts`:** Added YourVideo E2E suite covering live PostgreSQL/Redis/API/Console/Playground flows plus the credential-gated two-participant LiveKit Cloud A/V test.
 8. **Brand/hygiene cleanup:** Fixed `HTTP_422_UNPROCESSABLE_CONTENT` warning (`security.py`), `control-plane/app/__init__.py`, `ApiKeysPage.tsx`, `ApiPlaygroundPage.tsx`, `ProjectsPage.tsx`, `UsagePage.tsx`, `AIConfigDrawer.tsx`, and `test_ai_agents.py`.
 
-## Single Remaining External Blocker
-Provide LiveKit Cloud credentials (`LIVEKIT_URL=wss://<project>.livekit.cloud`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`) via `.env` or environment variables (or sign into `https://cloud.livekit.io/` so a project can be provisioned/selected). Once provided, run `pytest tests/test_livekit_cloud_integration.py -v` and `npx.cmd playwright test yourvideo-e2e.spec.ts`.
+## Remaining Unverified External Items
+- Real inbound LiveKit Cloud HTTP webhook callbacks (requires public staging HTTPS URL pointing to `POST /v1/webhooks/livekit`).
+- Physical microphone/camera hardware & screen-share track E2E (Playwright used Chromium virtual media devices).
+- Staging Docker Compose runtime build & deployment (Docker not installed locally; no staging host authorized yet).
