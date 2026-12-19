@@ -58,27 +58,24 @@ test.describe.serial("Phase 2.6 Multi-Participant & Full Console/Demo/Playground
 
     try {
       await consolePeer.page.goto(`${CONSOLE_URL}/register`, { waitUntil: "domcontentloaded" });
-      await consolePeer.page.getByPlaceholder("Jane Doe").fill("MP Tester");
-      await consolePeer.page.getByPlaceholder("developer@yourvideo.io").fill(DEV_EMAIL);
-      await consolePeer.page.getByPlaceholder("At least 8 characters").fill(DEV_PASS);
+      await consolePeer.page.getByPlaceholder("Alex Rivera").fill("MP Tester");
+      await consolePeer.page.getByPlaceholder("alex@company.com").fill(DEV_EMAIL);
+      await consolePeer.page.getByPlaceholder("Minimum 8 characters").fill(DEV_PASS);
       await consolePeer.page.getByRole("button", { name: /create account/i }).click();
       await expect(consolePeer.page).toHaveURL(/\/$/, { timeout: 25_000 });
 
-      // Grab auth JWT from Console localStorage for API assertions
-      jwt = await consolePeer.page.evaluate(() => {
-        for (let i = 0; i < localStorage.length; i += 1) {
-          const k = localStorage.key(i) ?? "";
-          const v = localStorage.getItem(k) ?? "";
-          if (k.toLowerCase().includes("token") && v.split(".").length === 3) return v;
-        }
-        return "";
+      // Authenticate via API for read/verify assertions (independent of Console storage format)
+      const loginResp = await request.post(`${API_URL}/v1/auth/login`, {
+        data: { email: DEV_EMAIL, password: DEV_PASS }
       });
+      expect(loginResp.status()).toBe(200);
+      jwt = ((await loginResp.json()) as { access_token: string }).access_token;
       expect(jwt).toBeTruthy();
 
       // Create project via Console UI
       await consolePeer.page.getByRole("link", { name: "Projects" }).click();
-      await consolePeer.page.getByRole("button", { name: /create project/i }).first().click();
-      await consolePeer.page.getByPlaceholder(/acme voice app/i).fill("MP Staging Project");
+      await consolePeer.page.getByRole("button", { name: /new project|create first project/i }).first().click();
+      await consolePeer.page.getByPlaceholder("Production Voice App").fill("MP Staging Project");
       await consolePeer.page.locator("form").getByRole("button", { name: /create project/i }).click();
       await expect(consolePeer.page.getByText("MP Staging Project")).toBeVisible({ timeout: 15_000 });
 
@@ -119,7 +116,7 @@ test.describe.serial("Phase 2.6 Multi-Participant & Full Console/Demo/Playground
       // Mint Token B in Console UI
       await nameInput.fill("Bob");
       await consolePeer.page.getByTestId("mint-token-submit").click();
-      await expect(consolePeer.page.getByTestId("minted-token-panel")).toContainText(`Bob (${idB})`, {
+      await expect(consolePeer.page.getByTestId("minted-token-panel")).toContainText(`Bob (${idB}`, {
         timeout: 15_000
       });
       const linkB = (await consolePeer.page
@@ -272,7 +269,9 @@ test.describe.serial("Phase 2.6 Multi-Participant & Full Console/Demo/Playground
       const pgPeer = await openPeer(browser, "Playground");
       try {
         await pgPeer.page.goto(PLAYGROUND_URL, { waitUntil: "domcontentloaded" });
-        await expect(pgPeer.page.getByText("YourVideo")).toBeVisible();
+        await expect(
+          pgPeer.page.getByRole("heading", { name: "YourVideo Playground" })
+        ).toBeVisible();
         await expect(pgPeer.page.getByTestId("load-rooms-btn")).toBeVisible();
         await expect(pgPeer.page.getByTestId("quick-setup-btn")).toBeVisible();
       } finally {
