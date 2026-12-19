@@ -9,7 +9,7 @@ Date: 2026-12-19
 
 ## Credential Discovery & Current Auth Status (Updated 2026-12-19)
 - Valid LiveKit Cloud credentials are now configured in local `d:\Video API\.env` (`MEDIA_PROVIDER=livekit`, `LIVEKIT_URL` `wss://` 42 chars, `LIVEKIT_API_KEY` 15 chars, `LIVEKIT_API_SECRET` 44 ASCII alphanumeric chars; no values printed or committed).
-- **Status:** Real LiveKit Cloud API connectivity, room creation, least-privilege token acceptance, two-participant WebRTC audio/video publish/subscribe (`yourvideo-e2e.spec.ts` **4/4 passed in 28.9s**, virtual media), screen-share track publish/subscribe/render/stop/cleanup (`livekit-screen-and-recovery.spec.ts` **3/3 passed in 21.4s**, synthetic canvas `getDisplayMedia`), unexpected disconnect, and invalid token rejection are **VERIFIED**. Real inbound Cloud HTTP webhook delivery awaits a public staging HTTPS URL.
+- **Status:** Real LiveKit Cloud API connectivity, room creation, least-privilege token acceptance, two-participant WebRTC audio/video publish/subscribe (`yourvideo-e2e.spec.ts` **4/4 passed**, virtual media), screen-share track publish/subscribe/render/stop/cleanup (`livekit-screen-and-recovery.spec.ts` **3/3 passed**, synthetic canvas `getDisplayMedia`), unexpected disconnect, invalid token rejection, **and real inbound signed LiveKit Cloud HTTP webhooks** (`room_started`, `participant_joined`, `track_published`, `participant_left`, automatic `usage_records` on `https://yourvideo-staging-api.onrender.com/v1/webhooks/livekit`) are **VERIFIED**.
 
 ## Implemented LiveKit Operations (`LiveKitMediaProvider`)
 | Operation | SDK Call | Notes |

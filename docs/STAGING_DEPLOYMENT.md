@@ -8,9 +8,9 @@ Branch: `staging-deploy` (do NOT push directly to `main` without explicit approv
 | --- | --- | --- | --- | --- |
 | Developer Console (`frontend/`) | Netlify | `yourvideo-staging-console` (`baffcdab-90d3-44a9-9ba2-c669768736f1`) | `free` (`nf_team_dev`) | `https://yourvideo-staging-console.netlify.app` |
 | Developer Playground (`playground/`) | Netlify | `yourvideo-staging-playground` (`9f0b82ec-b736-4aa0-99e2-55e9793b7f9d`) | `free` (`nf_team_dev`) | `https://yourvideo-staging-playground.netlify.app` |
-| Control Plane API | Render (`render.yaml`) | `yourvideo-staging-api` (Docker, `control-plane/Dockerfile`) | `free` | Pending Render Blueprint apply |
-| Staging PostgreSQL 16 | Render (`render.yaml`) | `yourvideo-staging-db` (`yourvideo_staging`) | `free` (**expires in 30 days**) | Internal private network |
-| Staging Key Value (Redis-compatible) | Render (`render.yaml`) | `yourvideo-staging-redis` (`maxmemoryPolicy: allkeys-lru`) | `free` (25 MB, ephemeral) | Internal private network |
+| Control Plane API | Render (`render.yaml`) | `yourvideo-staging-api` (Docker, `control-plane/Dockerfile`) | `free` | `https://yourvideo-staging-api.onrender.com` (**LIVE**) |
+| Staging PostgreSQL 16 | Render (`render.yaml`) | `yourvideo-staging-db` (`yourvideo_staging`) | `free` (**expires in 30 days**) | Internal private network (**Connected**) |
+| Staging Key Value (Redis-compatible) | Render (`render.yaml`) | `yourvideo-staging-redis` (`maxmemoryPolicy: allkeys-lru`) | `free` (25 MB, ephemeral) | Internal private network (**Connected**) |
 | Media SFU | LiveKit Cloud | Existing dev/staging project | Existing plan | `wss://<project>.livekit.cloud` |
 
 No paid resources were created or upgraded.
@@ -37,16 +37,17 @@ No paid resources were created or upgraded.
    ```
 3. Logical JSON verification without `pg_dump`: run `infra/scripts/backup-restore-check.ps1` with `$env:DATABASE_URL` set.
 
-## Step-by-Step Activation
-1. **Render Blueprint (`staging-deploy` branch):** Create a Blueprint pointing at `https://github.com/Itisnotme9108/AdAg-E`, branch `staging-deploy`, file `render.yaml`. Confirm **all 3 resources display `$0 / Free`**. Fill `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` when prompted (never commit secrets).
-2. **Netlify Static Deploys:** Once Render gives the live HTTPS URL (`https://<api>.onrender.com`), set:
-   - `yourvideo-staging-console`: `VITE_API_BASE_URL=https://<api>.onrender.com`
-   - `yourvideo-staging-playground`: `VITE_CONTROL_API_URL=https://<api>.onrender.com`
-   and deploy `frontend/dist` & `playground/dist` to their respective Netlify sites.
-3. **LiveKit Cloud Webhook:** In LiveKit Cloud → **Settings → Webhooks** → Add webhook → `https://<api>.onrender.com/v1/webhooks/livekit` using the same project API key.
-4. **Verify Staging Live:**
-   - `GET https://<api>.onrender.com/health` → `200 ok`
-   - `GET https://<api>.onrender.com/ready` → `200 {"status":"ready","core_ready":true,"postgres":{"ok":true},"redis":{"ok":true}}`
-   - `GET https://<api>.onrender.com/health/provider` → `200 {"status":"ok","provider":"livekit","simulated":false}`
-   - Trigger real room join/leave and confirm rows in `provider_webhook_events` + `usage_records`.
-   - Open both Netlify HTTPS URLs and run Playwright E2E against staging.
+## Live Verification Status (2026-12-19)
+- `GET https://yourvideo-staging-api.onrender.com/health` → **`200 ok`**
+- `GET https://yourvideo-staging-api.onrender.com/ready` → **`200 ready`** (`postgres.ok: true`, `redis.ok: true`, `media_provider: livekit`, `simulated: false`, `latency_ms: 93`)
+- `GET https://yourvideo-staging-api.onrender.com/health/provider` → **`200 ok`** (`livekit`, `latency_ms: 89`)
+- Security smoke: `/metrics` → `401`, `/internal/v1/reconcile` → `401`, invalid webhook → `401`, `HSTS` present, CORS allows both Netlify HTTPS origins and rejects untrusted origins.
+- Netlify HTTPS checks: Console (`/`, `/login`) → `200`, Playground (`/`) → `200`.
+- Full Playwright E2E against live public staging (`yourvideo-e2e.spec.ts` + `livekit-screen-and-recovery.spec.ts`): **7 passed in `1.2m` (exit `0`)**.
+- **Real inbound LiveKit Cloud webhooks (`POST /v1/webhooks/livekit`) — VERIFIED:**
+  - `room_started` → created `RoomSession` (`session_count: 1`) immediately on `POST /v1/rooms`.
+  - `participant_joined` → transitioned `invited` → `joined` (`joined_at: 2026-12-19T17:30:10Z`).
+  - `track_published` → recorded `published_media_types: ["microphone", "camera"]`.
+  - `participant_left` (no API `/leave` call!) → transitioned `joined` → `left` (`left_at: 2026-12-19T17:30:20Z`), created `UsageRecord` (`record_count: 1`, `total_duration_seconds: 10`, zero fabricated byte metrics).
+  - Temporary room closed and temporary API key revoked afterward.
+- **Pending manual validation:** physical microphone/camera hardware & OS desktop screen-picker dialog (see checklist in [END_TO_END_TEST_REPORT.md](./END_TO_END_TEST_REPORT.md)).

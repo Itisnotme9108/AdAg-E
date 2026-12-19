@@ -31,6 +31,9 @@ Date: 2026-12-19
 | Failure recovery — Redis outage & recovery | Stop Redis → probe `/health`, `/ready`, `/v1/auth/login` → restart Redis | **PASS** — Redis down: `/health: 200`, `/ready: 503` (`redis_ok: False`), `/v1/auth/login: 401` (in-process fallback, no `500`); Redis restarted: `/ready: 200` (`provider: livekit`, `latency_ms: 355`) |
 | Failure recovery — Backend restart persistence | Create room → kill/restart `uvicorn` → `GET` & close room | **PASS** — room persisted in PG 16.6 and deleted cleanly on LiveKit Cloud |
 | Platform DSN normalizer | `postgres://` & `postgresql://` → `postgresql+psycopg://` | **PASS** |
+| **Live Public Staging E2E (Render + Netlify + LiveKit Cloud)** | `CONTROL_API_URL=https://yourvideo-staging-api.onrender.com`, `FRONTEND_URL=https://yourvideo-staging-console.netlify.app`, `PLAYGROUND_URL=https://yourvideo-staging-playground.netlify.app` | **PASS — 7 passed (`1.2m`, exit `0`)** (includes screen-share `320×180` + cleanup, unexpected disconnect, invalid token, invalid webhook `401`, API lifecycle, Console UI, Playground UI, 2-peer A/V `320×180` + audio + mute + disconnect) |
+| Staging backend security smoke | `/metrics`, `/internal/v1/reconcile`, invalid webhook, `HSTS`, CORS allow/deny | **PASS** (`401`/`401`/`401`, `HSTS` present, both Netlify origins allowed, untrusted origin blocked) |
+| **Real inbound LiveKit Cloud webhooks (staging)** | Live Cloud callbacks → `POST https://yourvideo-staging-api.onrender.com/v1/webhooks/livekit` | **PASS** — `room_started` (`session_count: 1`), `participant_joined` (`joined_at: 2026-12-19T17:30:10Z`), `track_published` (`["microphone","camera"]`), `participant_left` without API `/leave` (`left_at: 2026-12-19T17:30:20Z`, `UsageRecord` `record_count: 1`, `duration: 10s`, `bytes: 0`) |
 | SDK (`@yourvideo/client-sdk`) | `typecheck`, `build`, `vitest run` | **PASS** (**6/6 tests**, `1.31s`) |
 | Frontend (`@yourvideo/frontend`) | `typecheck`, `vite build` | **PASS** (non-blocking >500 kB chunk warning) |
 | Playground (`@yourvideo/playground`) | `typecheck`, `vite build` | **PASS** (`6.04s`, non-blocking >500 kB chunk warning) |
@@ -48,10 +51,8 @@ Date: 2026-12-19
 - Stopped FastAPI (`:8000`), Playground (`:5173`), Frontend (`:5174`), Redis (`:6379`), and PostgreSQL (`:5432`).
 
 ## Remaining Blockers / Pending Manual Validation
-1. **Staging deployment (public HTTPS backend):** awaiting hosting choice/approval (e.g., Render Blueprint `render.yaml` + optional free Netlify sites for `frontend/` and `playground/`).
-2. **Real inbound LiveKit Cloud HTTP webhook callbacks:** requires the public staging HTTPS URL pointing to `POST /v1/webhooks/livekit` (synthetic invalid-signature test passed locally with `401`).
-3. **Physical microphone/camera hardware & OS screen-picker dialog:** automated Playwright used Chromium virtual devices and a synthetic canvas `getDisplayMedia` stream — physical device testing remains **pending manual validation** (see checklist below).
-4. **Docker build verification:** Docker is not installed locally; remote Docker build runs on Render/GitHub Actions once pushed.
+1. **Physical microphone/camera hardware & OS screen-picker dialog:** automated Playwright used Chromium virtual devices and a synthetic canvas `getDisplayMedia` stream — physical device testing remains **pending manual validation** (see checklist below).
+2. **Note on Render Free Tier:** `yourvideo-staging-api` spins down after 15 min idle (~30–60s cold start), `yourvideo-staging-db` (Postgres 16) expires after 30 days, and `yourvideo-staging-redis` is ephemeral (25 MB).
 
 ## Guided Physical-Device Manual Checklist (Pending)
 1. Open Playground in two real browsers/devices (laptop + phone or two tabs with real mic/cam).
