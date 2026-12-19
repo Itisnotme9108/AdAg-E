@@ -94,12 +94,12 @@ def sanitize_display_name(raw_name: str) -> str:
     cleaned = "".join(ch for ch in raw_name if ch.isprintable()).strip()[:128]
     if not cleaned:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="display_name cannot be empty",
         )
     if _EMAIL_RE.search(cleaned) or _PHONE_RE.match(cleaned):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="display_name must be a public alias and must not contain email addresses or phone numbers",
         )
     return cleaned

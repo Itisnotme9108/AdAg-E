@@ -1,1 +1,1 @@
-"""YourVoice Control Plane package."""
+"""YourVideo Control Plane package."""

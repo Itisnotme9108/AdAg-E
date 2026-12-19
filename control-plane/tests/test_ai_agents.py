@@ -38,7 +38,7 @@ def test_agent_lifecycle_telemetry_transcripts_and_isolation(client: TestClient)
         f"/v1/projects/{project_a}/webhooks",
         headers=api_a,
         json={
-            "url": "https://example.com/yourvoice-hook",
+            "url": "https://example.com/yourvideo-hook",
             "events": ["agent.started", "agent.stopped"],
         },
     )

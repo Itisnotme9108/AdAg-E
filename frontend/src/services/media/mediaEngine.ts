@@ -333,22 +333,41 @@ export class MediaEngine {
       this.mediaPhase = "connected_media_ready";
       this.pushEvent("room.connected", "success", "Connected to LiveKit Cloud room.");
       this.emit();
-
-      if (params.autoEnableMic) {
-        await this.enableMicrophone(params.micDeviceId);
-      }
-      if (params.autoEnableCamera) {
-        await this.enableCamera(params.cameraDeviceId);
-      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to connect to LiveKit room";
       this.room = null;
+      try {
+        await room.disconnect();
+      } catch {
+        // Ignore teardown errors after failed connect
+      }
       this.wsState = "error";
       this.mediaPhase = "error";
       this.errorMessage = msg;
       this.pushEvent("room.error", "error", msg);
       this.emit();
       throw err;
+    }
+
+    if (params.autoEnableMic) {
+      try {
+        await this.enableMicrophone(params.micDeviceId);
+      } catch (err) {
+        this.micPermission = "denied";
+        this.errorMessage = err instanceof Error ? err.message : "Microphone permission denied";
+        this.pushEvent("device.mic_denied", "warn", this.errorMessage);
+        this.emit();
+      }
+    }
+    if (params.autoEnableCamera) {
+      try {
+        await this.enableCamera(params.cameraDeviceId);
+      } catch (err) {
+        this.cameraPermission = "denied";
+        this.errorMessage = err instanceof Error ? err.message : "Camera permission denied";
+        this.pushEvent("device.camera_denied", "warn", this.errorMessage);
+        this.emit();
+      }
     }
   }
 

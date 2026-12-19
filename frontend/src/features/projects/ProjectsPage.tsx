@@ -86,7 +86,7 @@ export function ProjectsPage() {
         <EmptyState
           icon={<FolderKanban className="h-5 w-5" />}
           title="No projects yet"
-          description="Create a project to receive an App ID, generate API keys, and launch audio rooms."
+          description="Create a project to receive an App ID, generate API keys, and launch real-time audio/video rooms."
           action={
             <Button variant="primary" onClick={() => setCreateOpen(true)}>
               <Plus className="h-3.5 w-3.5" />

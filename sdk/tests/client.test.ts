@@ -182,4 +182,56 @@ describe("@yourvideo/client-sdk", () => {
     );
     vi.unstubAllGlobals();
   });
+
+  it("creates and retrieves rooms via Control Plane endpoints without exposing LiveKit secrets", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: "room-uuid-1", status: "active", provider: "livekit" })
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: "room-uuid-1", status: "active", provider: "livekit" })
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new YourVideoClient({
+      apiUrl: "http://127.0.0.1:8000/",
+      apiKey: "yvid_live_srv"
+    });
+    const created = await client.createRoom({
+      externalName: "standup-1",
+      maxParticipants: 6,
+      mediaConfig: { audio: true, video: true, screen_share: true }
+    });
+    const fetched = await client.getRoom("room-uuid-1");
+
+    expect(created.id).toBe("room-uuid-1");
+    expect(fetched.status).toBe("active");
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "http://127.0.0.1:8000/v1/rooms",
+      expect.objectContaining({ method: "POST" })
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "http://127.0.0.1:8000/v1/rooms/room-uuid-1",
+      expect.objectContaining({ method: "GET" })
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it("disconnects cleanly when room.connect fails", async () => {
+    const fakeRoom = createFakeRoom();
+    fakeRoom.connect = vi.fn(async () => {
+      throw new Error("invalid token");
+    });
+    const client = new YourVideoClient({ roomFactory: () => fakeRoom });
+    await expect(
+      client.connect({ url: "wss://example.livekit.cloud", token: "bad" })
+    ).rejects.toMatchObject({ code: "CONNECT_FAILED" });
+    expect(fakeRoom.disconnect).toHaveBeenCalledTimes(1);
+    expect(client.getConnectionState()).toBe("error");
+  });
 });

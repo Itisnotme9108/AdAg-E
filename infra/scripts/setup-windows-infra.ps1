@@ -1,3 +1,7 @@
+param(
+    [switch]$SkipPip
+)
+
 $ErrorActionPreference = "Stop"
 
 $RootDir = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -7,8 +11,14 @@ $PgDataDir = Join-Path $InfraDir "pgdata"
 $RedisDir = Join-Path $InfraDir "redis"
 $LogsDir = Join-Path $RootDir ".logs"
 $PidsDir = Join-Path $RootDir ".pids"
+$ControlDir = Join-Path $RootDir "control-plane"
+$VenvDir = Join-Path $ControlDir ".venv"
+$VenvPython = Join-Path $VenvDir "Scripts\python.exe"
 
 New-Item -ItemType Directory -Force -Path $InfraDir, $PgBinDir, $RedisDir, $LogsDir, $PidsDir | Out-Null
+
+# Pick a working Python executable for archive extraction and venv creation
+$BootstrapPython = if (Test-Path $VenvPython) { $VenvPython } else { (Get-Command python -ErrorAction Stop).Source }
 
 Write-Host "==> [1/4] Setting up portable PostgreSQL 16.6 (dedicated YourVideo DB)..."
 $PgExe = Join-Path $PgBinDir "bin\postgres.exe"
@@ -19,7 +29,7 @@ if (-not (Test-Path $PgExe)) {
     Invoke-WebRequest -Uri $PgUrl -OutFile $JarPath -UseBasicParsing
 
     Write-Host "    Extracting PostgreSQL 16.6 binaries via Python stdlib..."
-    python -c @"
+    @"
 import zipfile, tarfile, os
 jar_path = r'$JarPath'
 out_dir = r'$PgBinDir'
@@ -31,16 +41,21 @@ with zipfile.ZipFile(jar_path, 'r') as zf:
             tf.extractall(out_dir)
 os.remove(jar_path)
 print('Extracted PostgreSQL binaries to', out_dir)
-"@
+"@ | & $BootstrapPython -
+    if ($LASTEXITCODE -ne 0) { throw "Failed to extract PostgreSQL binaries" }
 }
 
 if (-not (Test-Path (Join-Path $PgDataDir "PG_VERSION"))) {
     Write-Host "    Initializing PostgreSQL data directory for 'yourvideo'..."
     $InitDb = Join-Path $PgBinDir "bin\initdb.exe"
     $PwFile = Join-Path $InfraDir "pgpass.txt"
-    [System.IO.File]::WriteAllText($PwFile, "yourvideo_dev_pass")
-    & $InitDb -D $PgDataDir -U yourvideo -A scram-sha-256 --pwfile="$PwFile" -E UTF8 --no-locale
-    Remove-Item $PwFile -Force
+    try {
+        [System.IO.File]::WriteAllText($PwFile, "yourvideo_dev_pass")
+        & $InitDb -D $PgDataDir -U yourvideo -A scram-sha-256 --pwfile="$PwFile" -E UTF8 --no-locale
+        if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE" }
+    } finally {
+        if (Test-Path $PwFile) { Remove-Item $PwFile -Force }
+    }
 }
 
 Write-Host "==> [2/4] Setting up portable Redis 8.12.1..."
@@ -58,31 +73,35 @@ if (-not (Test-Path $RedisExe)) {
         Remove-Item $Nested.FullName -Force -Recurse
     }
 }
+if (-not (Test-Path $RedisExe)) { throw "redis-server.exe not found after extraction" }
 
-Write-Host "==> [3/4] Setting up Python virtual environment for Control Plane (including livekit-api)..."
-$ControlDir = Join-Path $RootDir "control-plane"
-$VenvDir = Join-Path $ControlDir ".venv"
-if (-not (Test-Path $VenvDir)) {
-    python -m venv $VenvDir
+Write-Host "==> [3/4] Checking Python virtual environment for Control Plane (including livekit-api)..."
+if (-not (Test-Path $VenvPython)) {
+    & $BootstrapPython -m venv $VenvDir
+    if ($LASTEXITCODE -ne 0) { throw "Failed to create Python venv" }
 }
-$VenvPython = Join-Path $VenvDir "Scripts\python.exe"
-& $VenvPython -m pip install --upgrade pip
-& $VenvPython -m pip install --only-binary=:all: `
-    fastapi `
-    uvicorn `
-    sqlalchemy `
-    alembic `
-    "psycopg[binary]" `
-    redis `
-    pyjwt `
-    bcrypt `
-    cryptography `
-    pydantic-settings `
-    opentelemetry-api `
-    "livekit-api>=2.0.0" `
-    httpx `
-    pytest `
-    pytest-asyncio
+if (-not $SkipPip) {
+    & $VenvPython -m pip install --upgrade pip
+    & $VenvPython -m pip install --only-binary=:all: `
+        fastapi `
+        uvicorn `
+        sqlalchemy `
+        alembic `
+        "psycopg[binary]" `
+        redis `
+        pyjwt `
+        bcrypt `
+        cryptography `
+        pydantic-settings `
+        opentelemetry-api `
+        "livekit-api>=2.0.0" `
+        httpx `
+        pytest `
+        pytest-asyncio
+    if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+} else {
+    Write-Host "    Skipped pip install (-SkipPip)."
+}
 
 Write-Host "==> [4/4] Starting PostgreSQL to ensure 'yourvideo' database exists..."
 $PgCtl = Join-Path $PgBinDir "bin\pg_ctl.exe"
@@ -90,17 +109,30 @@ $PgLog = Join-Path $LogsDir "postgres.log"
 & $PgCtl -D $PgDataDir -l $PgLog -o "-p 5432 -h 127.0.0.1" status 2>$null
 if ($LASTEXITCODE -ne 0) {
     & $PgCtl -D $PgDataDir -l $PgLog -o "-p 5432 -h 127.0.0.1" start
+    if ($LASTEXITCODE -ne 0) { throw "Failed to start PostgreSQL" }
 }
 
-& $VenvPython -c @"
+for ($i = 0; $i -lt 30; $i++) {
+    $tcp = New-Object System.Net.Sockets.TcpClient
+    try {
+        $tcp.Connect("127.0.0.1", 5432)
+        $tcp.Close()
+        break
+    } catch {
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+@'
 import psycopg
-with psycopg.connect('postgresql://yourvideo:yourvideo_dev_pass@127.0.0.1:5432/postgres', autocommit=True) as conn:
-    cur = conn.execute(\"SELECT 1 FROM pg_database WHERE datname='yourvideo'\")
+with psycopg.connect("postgresql://yourvideo:yourvideo_dev_pass@127.0.0.1:5432/postgres", autocommit=True) as conn:
+    cur = conn.execute("SELECT 1 FROM pg_database WHERE datname='yourvideo'")
     if not cur.fetchone():
-        conn.execute('CREATE DATABASE yourvideo OWNER yourvideo')
-        print(\"    Created database 'yourvideo'.\")
+        conn.execute("CREATE DATABASE yourvideo OWNER yourvideo")
+        print("    Created database 'yourvideo'.")
     else:
-        print(\"    Database 'yourvideo' already exists.\")
-"@
+        print("    Database 'yourvideo' already exists.")
+'@ | & $VenvPython -
+if ($LASTEXITCODE -ne 0) { throw "Failed to ensure 'yourvideo' database exists" }
 
 Write-Host "YourVideo Windows infrastructure setup complete!"

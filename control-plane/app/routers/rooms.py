@@ -1051,7 +1051,8 @@ def update_participant_permissions(
         target = db.scalar(
             select(Participant).where(
                 Participant.room_id == room.id,
-                Participant.external_user_id == participant_ref,
+                (Participant.external_user_id == participant_ref)
+                | (Participant.provider_participant_id == participant_ref),
                 Participant.status.in_(["invited", "joined"]),
             )
         )
@@ -1124,7 +1125,8 @@ def kick_participant(
             db.scalars(
                 select(Participant).where(
                     Participant.room_id == room.id,
-                    Participant.external_user_id == participant_ref,
+                    (Participant.external_user_id == participant_ref)
+                    | (Participant.provider_participant_id == participant_ref),
                     Participant.status.in_(["invited", "joined"]),
                 )
             )

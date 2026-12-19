@@ -25,7 +25,7 @@ function buildInitialValues(
   if (editingAgent) {
     const cfg = editingAgent.config;
     return {
-      display_name: String(cfg.display_name ?? "YourVoice AI Agent"),
+      display_name: String(cfg.display_name ?? "YourVideo AI Agent"),
       llm_provider: String(cfg.llm_provider ?? catalog?.defaults?.llm_provider ?? "gemini"),
       model: String(cfg.model ?? catalog?.defaults?.model ?? "gemini-2.5-flash"),
       stt_provider: String(cfg.stt_provider ?? catalog?.defaults?.stt_provider ?? "gemini"),
@@ -35,7 +35,7 @@ function buildInitialValues(
       auto_detect_language: cfg.auto_detect_language ?? true,
       system_prompt: String(
         cfg.system_prompt ??
-          "You are a concise, helpful real-time AI voice assistant inside a YourVoice room."
+          "You are a concise, helpful real-time AI voice assistant inside a YourVideo room."
       ),
       barge_in_enabled: cfg.barge_in_enabled ?? true,
       context_window_turns: Number(cfg.context_window_turns ?? 10),

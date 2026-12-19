@@ -100,7 +100,7 @@ export function UsagePage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `yourvoice-usage-${projectId}.csv`;
+      a.download = `yourvideo-usage-${projectId}.csv`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {

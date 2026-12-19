@@ -74,16 +74,19 @@ export function MediaRoom({
     const client = clientRef.current ?? new YourVideoClient();
     const list = await client.listDevices();
     setDevices(list);
-    if (!selectedMic && list.audioInputs[0]) setSelectedMic(list.audioInputs[0].deviceId);
-    if (!selectedCam && list.videoInputs[0]) setSelectedCam(list.videoInputs[0].deviceId);
-  }, [selectedMic, selectedCam]);
+    setSelectedMic((prev) => prev || list.audioInputs[0]?.deviceId || "");
+    setSelectedCam((prev) => prev || list.videoInputs[0]?.deviceId || "");
+  }, []);
 
   useEffect(() => {
     void refreshDevices();
+  }, [refreshDevices]);
+
+  useEffect(() => {
     return () => {
       void clientRef.current?.leave();
     };
-  }, [refreshDevices]);
+  }, []);
 
   const handleJoin = async () => {
     setErrorMessage(null);

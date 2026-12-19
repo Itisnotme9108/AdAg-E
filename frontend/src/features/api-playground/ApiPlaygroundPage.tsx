@@ -337,7 +337,7 @@ export function ApiPlaygroundPage() {
                   <Input
                     label="X-API-Key (in-memory only, never saved)"
                     type="password"
-                    placeholder="yv_live_..."
+                    placeholder="yvid_live_..."
                     value={apiKeyInput}
                     onChange={(e) => setApiKeyInput(e.target.value)}
                   />

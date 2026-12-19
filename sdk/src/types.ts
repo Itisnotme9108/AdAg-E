@@ -191,6 +191,31 @@ export interface RoomJoinApiResponse {
   };
 }
 
+export interface RoomCreateOptions {
+  projectId?: string;
+  externalName?: string;
+  maxParticipants?: number;
+  ttlSeconds?: number;
+  mediaConfig?: Partial<MediaConfig>;
+  defaultPermissions?: Partial<RoomJoinApiResponse["permissions"]>;
+}
+
+export interface RoomSummary {
+  id: string;
+  project_id: string;
+  external_name: string | null;
+  max_participants: number;
+  audio_only: boolean;
+  media_config: MediaConfig;
+  default_permissions: RoomJoinApiResponse["permissions"];
+  status: string;
+  provider: string;
+  expires_at: string;
+  created_at: string;
+  closed_at: string | null;
+  active_participants: number;
+}
+
 export interface MediaDeviceList {
   audioInputs: MediaDeviceInfo[];
   videoInputs: MediaDeviceInfo[];

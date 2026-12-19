@@ -22,7 +22,9 @@ import {
   type NetworkQualityLevel,
   type ParticipantInfo,
   type RemoteTrackEvent,
+  type RoomCreateOptions,
   type RoomJoinApiResponse,
+  type RoomSummary,
   type SpeakerInfo,
   type TrackKind,
   type TrackSource,
@@ -182,6 +184,145 @@ export class YourVideoClient {
     return mapQuality(this.room.localParticipant.connectionQuality);
   }
 
+  private buildControlPlaneHeaders(): Record<string, string> {
+    if (!this.options.apiUrl) {
+      throw new YourVideoError(
+        "MISSING_API_URL",
+        "apiUrl is required for YourVideo Control Plane API calls"
+      );
+    }
+    if (!this.options.apiKey && !this.options.authToken) {
+      throw new YourVideoError(
+        "MISSING_CREDENTIALS",
+        "Configure authToken or server-side apiKey for Control Plane API calls"
+      );
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json"
+    };
+    if (this.options.apiKey) {
+      headers["X-API-Key"] = this.options.apiKey;
+    } else if (this.options.authToken) {
+      headers["Authorization"] = `Bearer ${this.options.authToken}`;
+    }
+    return headers;
+  }
+
+  /**
+   * Creates a YourVideo room via `POST /v1/rooms`.
+   * SECURITY: Call only from a trusted backend (API key) or authenticated developer session (JWT).
+   */
+  public async createRoom(options: RoomCreateOptions = {}): Promise<RoomSummary> {
+    const headers = this.buildControlPlaneHeaders();
+    const base = this.options.apiUrl!.replace(/\/+$/, "");
+    let resp: Response;
+    try {
+      resp = await fetch(`${base}/v1/rooms`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          ...(options.projectId ? { project_id: options.projectId } : {}),
+          ...(options.externalName ? { external_name: options.externalName } : {}),
+          ...(options.maxParticipants !== undefined ? { max_participants: options.maxParticipants } : {}),
+          ...(options.ttlSeconds !== undefined ? { ttl_seconds: options.ttlSeconds } : {}),
+          ...(options.mediaConfig
+            ? {
+                media_config: {
+                  audio: options.mediaConfig.audio ?? true,
+                  video: options.mediaConfig.video ?? true,
+                  screen_share: options.mediaConfig.screen_share ?? true
+                }
+              }
+            : {}),
+          ...(options.defaultPermissions ? { default_permissions: options.defaultPermissions } : {})
+        })
+      });
+    } catch (err) {
+      throw new YourVideoError(
+        "NETWORK_ERROR",
+        "Failed to contact YourVideo Control Plane API",
+        err
+      );
+    }
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      throw new YourVideoError(
+        `HTTP_${resp.status}`,
+        text || `Control Plane rejected room creation (${resp.status})`
+      );
+    }
+    return (await resp.json()) as RoomSummary;
+  }
+
+  /**
+   * Fetches a YourVideo room via `GET /v1/rooms/{id}`.
+   */
+  public async getRoom(roomId: string): Promise<RoomSummary> {
+    const headers = this.buildControlPlaneHeaders();
+    const base = this.options.apiUrl!.replace(/\/+$/, "");
+    let resp: Response;
+    try {
+      resp = await fetch(`${base}/v1/rooms/${encodeURIComponent(roomId)}`, {
+        method: "GET",
+        headers
+      });
+    } catch (err) {
+      throw new YourVideoError(
+        "NETWORK_ERROR",
+        "Failed to contact YourVideo Control Plane API",
+        err
+      );
+    }
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      throw new YourVideoError(
+        `HTTP_${resp.status}`,
+        text || `Control Plane rejected room lookup (${resp.status})`
+      );
+    }
+    return (await resp.json()) as RoomSummary;
+  }
+
+  /**
+   * Requests a short-lived room access token via `POST /v1/rooms/{id}/join`.
+   * Does not connect WebRTC media — useful on backends minting tokens for browser clients.
+   */
+  public async mintParticipantToken(options: JoinRoomOptions): Promise<RoomJoinApiResponse> {
+    const headers = this.buildControlPlaneHeaders();
+    const base = this.options.apiUrl!.replace(/\/+$/, "");
+    let resp: Response;
+    try {
+      resp = await fetch(`${base}/v1/rooms/${encodeURIComponent(options.roomId)}/join`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          participant_id: options.participant.identity,
+          display_name: options.participant.displayName,
+          participant_type: options.participant.type ?? "human",
+          ...(options.tokenTtlSeconds ? { token_ttl_seconds: options.tokenTtlSeconds } : {})
+        })
+      });
+    } catch (err) {
+      throw new YourVideoError(
+        "NETWORK_ERROR",
+        "Failed to contact YourVideo Control Plane API",
+        err
+      );
+    }
+
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      throw new YourVideoError(
+        `HTTP_${resp.status}`,
+        text || `Control Plane rejected join request (${resp.status})`
+      );
+    }
+
+    const joinData = (await resp.json()) as RoomJoinApiResponse;
+    this.lastJoinMetadata = joinData;
+    return joinData;
+  }
+
   /**
    * Requests a short-lived room access token from the YourVideo Control Plane
    * (when `token` is not supplied directly) and connects to LiveKit Cloud.
@@ -207,45 +348,7 @@ export class YourVideoClient {
         );
       }
 
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json"
-      };
-      if (this.options.apiKey) {
-        headers["X-API-Key"] = this.options.apiKey;
-      } else if (this.options.authToken) {
-        headers["Authorization"] = `Bearer ${this.options.authToken}`;
-      }
-
-      const base = this.options.apiUrl.replace(/\/+$/, "");
-      let resp: Response;
-      try {
-        resp = await fetch(`${base}/v1/rooms/${encodeURIComponent(options.roomId)}/join`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            participant_id: options.participant.identity,
-            display_name: options.participant.displayName,
-            participant_type: options.participant.type ?? "human",
-            ...(options.tokenTtlSeconds ? { token_ttl_seconds: options.tokenTtlSeconds } : {})
-          })
-        });
-      } catch (err) {
-        throw new YourVideoError(
-          "NETWORK_ERROR",
-          "Failed to contact YourVideo Control Plane API",
-          err
-        );
-      }
-
-      if (!resp.ok) {
-        const text = await resp.text().catch(() => "");
-        throw new YourVideoError(
-          `HTTP_${resp.status}`,
-          text || `Control Plane rejected join request (${resp.status})`
-        );
-      }
-
-      const joinData = (await resp.json()) as RoomJoinApiResponse;
+      const joinData = await this.mintParticipantToken(options);
       if (joinData.simulated) {
         throw new YourVideoError(
           "SIMULATED_PROVIDER",
@@ -253,7 +356,6 @@ export class YourVideoClient {
           joinData
         );
       }
-      this.lastJoinMetadata = joinData;
       url = joinData.provider_url;
       token = joinData.token;
     }
@@ -307,16 +409,14 @@ export class YourVideoClient {
         autoSubscribe: options.autoSubscribe ?? true
       });
       this.setState("connected");
-
-      if (options.enableMicrophone) {
-        await this.enableMicrophone();
-      }
-      if (options.enableCamera) {
-        await this.enableCamera();
-      }
     } catch (err) {
       this.room = null;
       this.setState("error");
+      try {
+        await room.disconnect();
+      } catch {
+        // Ignore teardown error after failed connect
+      }
       const wrapped =
         err instanceof YourVideoError
           ? err
@@ -327,6 +427,13 @@ export class YourVideoClient {
             );
       this.emit("error", wrapped);
       throw wrapped;
+    }
+
+    if (options.enableMicrophone) {
+      await this.enableMicrophone();
+    }
+    if (options.enableCamera) {
+      await this.enableCamera();
     }
   }
 

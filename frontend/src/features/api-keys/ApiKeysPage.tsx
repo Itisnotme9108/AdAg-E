@@ -206,7 +206,7 @@ export function ApiKeysPage() {
       <Modal
         open={createOpen}
         title="Generate Scoped API Key"
-        description="Creates an active `yv_live_...` key strictly isolated to the selected project."
+        description="Creates an active `yvid_live_...` key strictly isolated to the selected project."
         onClose={() => setCreateOpen(false)}
       >
         <form onSubmit={(e) => void handleCreate(e)} className="space-y-4">

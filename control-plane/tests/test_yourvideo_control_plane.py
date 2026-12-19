@@ -404,3 +404,30 @@ def test_health_ready_and_metrics_endpoints(client: TestClient) -> None:
     metrics = client.get("/metrics", headers={"X-Internal-Secret": get_settings().internal_api_secret})
     assert metrics.status_code == 200
     assert "yourvideo_http_requests_total" in metrics.text
+
+
+def test_concurrent_joins_respect_room_capacity_pg(client: TestClient) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.db import engine
+
+    if engine.dialect.name == "sqlite":
+        pytest.skip("Row-level SELECT ... FOR UPDATE locking requires PostgreSQL")
+
+    _tok, _proj_id, _key, headers = _create_project_and_key(client, "Concurrency PG")
+    room = client.post("/v1/rooms", headers=headers, json={"max_participants": 2}).json()
+    room_id = room["id"]
+
+    def try_join(idx: int) -> int:
+        resp = client.post(
+            f"/v1/rooms/{room_id}/join",
+            headers=headers,
+            json={"participant_id": f"conc_user_{idx}", "display_name": f"User {idx}"},
+        )
+        return resp.status_code
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        statuses = list(pool.map(try_join, range(6)))
+
+    assert statuses.count(200) == 2, statuses
+    assert statuses.count(409) == 4, statuses
