@@ -1,0 +1,59 @@
+# Staging overlay with TLS reverse proxy (Caddy) for wss:// signaling & https:// API.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.staging.yml --env-file .env.staging up -d --build
+#
+# Required env vars for staging (YOURVOICE_ENV=staging):
+#   STAGING_DOMAIN, MEDIASOUP_ANNOUNCED_IP, TURN_EXTERNAL_IP, STUN_URLS, TURN_URLS,
+#   JWT_SECRET_KEY, TOKEN_SIGNING_SECRET, API_KEY_PEPPER, INTERNAL_API_SECRET,
+#   TURN_SHARED_SECRET, POSTGRES_PASSWORD, CORS_ORIGINS
+#   Optional: CADDY_TLS_DIRECTIVE (defaults to "internal"; omit or set email for Let's Encrypt)
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: yourvoice-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      STAGING_DOMAIN: ${STAGING_DOMAIN:?STAGING_DOMAIN is required for staging}
+      CADDY_TLS_DIRECTIVE: ${CADDY_TLS_DIRECTIVE:-internal}
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      control-plane:
+        condition: service_healthy
+      media-plane:
+        condition: service_healthy
+
+  control-plane:
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      YOURVOICE_ENV: ${YOURVOICE_ENV:-staging}
+      PUBLIC_SIGNALING_URL: ${PUBLIC_SIGNALING_URL:-wss://${STAGING_DOMAIN}/ws}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://${STAGING_DOMAIN}}
+      STUN_URLS: ${STUN_URLS:-stun:${STAGING_DOMAIN}:3478}
+      TURN_URLS: ${TURN_URLS:-turn:${STAGING_DOMAIN}:3478?transport=udp,turn:${STAGING_DOMAIN}:3478?transport=tcp}
+
+  media-plane:
+    ports:
+      - "40000-40100:40000-40100/udp"
+      - "40000-40100:40000-40100/tcp"
+    environment:
+      YOURVOICE_ENV: ${YOURVOICE_ENV:-staging}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://${STAGING_DOMAIN}}
+
+  playground:
+    ports:
+      - "127.0.0.1:5173:5173"
+    environment:
+      VITE_CONTROL_API_URL: ${VITE_CONTROL_API_URL:-https://${STAGING_DOMAIN}}
+      VITE_SIGNALING_URL: ${VITE_SIGNALING_URL:-wss://${STAGING_DOMAIN}/ws}
+
+volumes:
+  caddy_data:
+  caddy_config:
