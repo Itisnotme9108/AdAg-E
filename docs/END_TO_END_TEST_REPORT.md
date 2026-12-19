@@ -54,6 +54,20 @@ Date: 2026-12-19
 1. **Physical microphone/camera hardware & OS screen-picker dialog:** automated Playwright used Chromium virtual devices and a synthetic canvas `getDisplayMedia` stream — physical device testing remains **pending manual validation** (see checklist below).
 2. **Note on Render Free Tier:** `yourvideo-staging-api` spins down after 15 min idle (~30–60s cold start), `yourvideo-staging-db` (Postgres 16) expires after 30 days, and `yourvideo-staging-redis` is ephemeral (25 MB).
 
+## Phase 2.6 Regression Run (2026-12-19, commit `78dca88`)
+| Check | Target | Result |
+| --- | --- | --- |
+| Backend regression suite (PG 16.6) | `test_multi_participant_regression.py` + 7 suites (incl. both `*_pg` concurrency tests) | **PASS — 37 passed, 0 failed, 0 skipped (`30.42s`)** |
+| SDK (`@yourvideo/client-sdk`) | `typecheck`, `build`, `vitest run` | **PASS — 6/6 tests (`1.07s`)** |
+| Frontend (`@yourvideo/frontend`) | `tsc --noEmit`, `vite build` (staging API URL) | **PASS** (`index-ihPAgj0I.js`, deployed `6b26c7183e3830bac9ef810b`) |
+| Playground (`@yourvideo/playground`) | `tsc --noEmit`, `vite build` (staging API URL) | **PASS** (`index-CS6_3z22.js`, deployed `6b26c720072e5f02a59ab120`) |
+| Render API auto-deploy verification | `GET https://yourvideo-staging-api.onrender.com/openapi.json` | **PASS** (`reconnect` and `provider_participant_id` confirmed live) |
+| Live staging 4-participant E2E | `tests/e2e/multi-participant-regression.spec.ts` (Console → `/demo` × 4 → `409` guard → leave → reconnect → Kick → Playground smoke) | **PASS (`33.4s`)** — all 4 peers saw `Participants (4)` and live remote video (`videoWidth > 0 && videoHeight > 0`); leaving A & kicking B spared all other peers |
+| Live staging full regression E2E | `yourvideo-e2e.spec.ts` + `livekit-screen-and-recovery.spec.ts` | **PASS — 7 passed (`1.5m`)** — zero regressions (`320×180` A/V, `320×180` synthetic screen-share + cleanup, invalid token, invalid webhook `401`) |
+| Secret scan | `control-plane/app`, `frontend/src`, `frontend/dist`, `playground/src`, `playground/dist`, new tests | **PASS (`SECRET_SCAN_OK`)** |
+
+See [ROOM_MULTI_PARTICIPANT_REGRESSION.md](./ROOM_MULTI_PARTICIPANT_REGRESSION.md) and [FRONTEND_PARITY_AUDIT.md](./FRONTEND_PARITY_AUDIT.md) for root causes and details.
+
 ## Guided Physical-Device Manual Checklist (Pending)
 1. Open Playground in two real browsers/devices (laptop + phone or two tabs with real mic/cam).
 2. Join the same room → grant browser mic/camera prompts → enable mic & camera on both.

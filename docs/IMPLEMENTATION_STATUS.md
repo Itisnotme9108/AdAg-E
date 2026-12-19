@@ -42,6 +42,17 @@ Repository: `d:\Video API` (`main` tracking `https://github.com/Itisnotme9108/Ad
 8. **Brand/hygiene cleanup:** Fixed `HTTP_422_UNPROCESSABLE_CONTENT` warning (`security.py`), `control-plane/app/__init__.py`, `ApiKeysPage.tsx`, `ApiPlaygroundPage.tsx`, `ProjectsPage.tsx`, `UsagePage.tsx`, `AIConfigDrawer.tsx`, and `test_ai_agents.py`.
 
 ## Remaining Unverified External Items
-- Real inbound LiveKit Cloud HTTP webhook callbacks (requires public staging HTTPS URL pointing to `POST /v1/webhooks/livekit`).
-- Physical microphone/camera hardware & screen-share track E2E (Playwright used Chromium virtual media devices).
-- Staging Docker Compose runtime build & deployment (Docker not installed locally; no staging host authorized yet).
+- Physical microphone/camera hardware & OS desktop screen-picker dialog (automated Playwright used Chromium virtual media devices and a synthetic canvas `getDisplayMedia` stream).
+- Render dashboard live log inspection was unavailable via CLI/MCP during Phase 2.6; root cause was proven via code audit, PostgreSQL concurrency tests, and live 4-participant staging verification.
+- Production deployment (intentionally **not** performed; work remains on `staging-deploy`, `main` untouched).
+
+## Phase 2.6 Updates (2026-12-19, `staging-deploy` commit `78dca88`)
+- **Multi-participant disconnect fixed:** Backend `POST /v1/rooms/{id}/join` rejects accidental duplicate active/invited identities with HTTP `409` (`reconnect=False` default) and reserves identity reuse for `POST /v1/rooms/{id}/tokens` or `reconnect=true`. Console `RoomDetailPage` auto-rotates `participantId` via `crypto.randomUUID()` after every mint and adds New Participant vs Refresh Existing Token modes.
+- **Console / Demo / Playground parity recovered:** Added `providerUrl` in `encodeInviteCode`/`decodeInviteCode`, LiveKit JWT claim parsing (`name`, `sub`, `video.room`), Client Demo screen-share + device selectors + reconnecting banner, Live Media Playground video/screen stage + restored Kick button + expanded multi-user helper, and standalone Playground **Sign In & Load Rooms** + local screen-share preview.
+- **Verified live on staging:**
+  - Render API (`https://yourvideo-staging-api.onrender.com`): auto-deployed `78dca88`.
+  - Netlify Console (`https://yourvideo-staging-console.netlify.app`): deploy `6b26c7183e3830bac9ef810b`.
+  - Netlify Playground (`https://yourvideo-staging-playground.netlify.app`): deploy `6b26c720072e5f02a59ab120`.
+  - Backend PostgreSQL 16.6 pytest: **37 passed, 0 failed, 0 skipped**.
+  - Live staging Playwright: **8/8 passed** (`multi-participant-regression.spec.ts` `33.4s` + `yourvideo-e2e.spec.ts` & `livekit-screen-and-recovery.spec.ts` `1.5m`).
+  - See [ROOM_MULTI_PARTICIPANT_REGRESSION.md](./ROOM_MULTI_PARTICIPANT_REGRESSION.md), [FRONTEND_PARITY_AUDIT.md](./FRONTEND_PARITY_AUDIT.md), and [FRONTEND_USER_GUIDE.md](./FRONTEND_USER_GUIDE.md).
