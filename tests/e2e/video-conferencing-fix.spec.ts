@@ -78,18 +78,12 @@ async function waitForLiveVideo(locator: ReturnType<Page["locator"]>, timeout = 
       async () =>
         locator.evaluate((el: HTMLVideoElement) => {
           const s = el.srcObject as MediaStream | null;
-          return {
-            w: el.videoWidth,
-            h: el.videoHeight,
-            ready: el.readyState,
-            tracks: s ? s.getVideoTracks().map((t) => t.readyState) : []
-          };
+          const tracks = s ? s.getVideoTracks().map((t) => t.readyState) : [];
+          return tracks.includes("live") && el.videoWidth > 0 && el.videoHeight > 0;
         }),
       { timeout, intervals: [500, 1000] }
     )
-    .toMatchObject({
-      tracks: ["live"]
-    });
+    .toBe(true);
   const dims = await locator.evaluate((el: HTMLVideoElement) => ({
     w: el.videoWidth,
     h: el.videoHeight

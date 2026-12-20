@@ -56,3 +56,8 @@ Repository: `d:\Video API` (`main` tracking `https://github.com/Itisnotme9108/Ad
   - Backend PostgreSQL 16.6 pytest: **37 passed, 0 failed, 0 skipped**.
   - Live staging Playwright: **8/8 passed** (`multi-participant-regression.spec.ts` `33.4s` + `yourvideo-e2e.spec.ts` & `livekit-screen-and-recovery.spec.ts` `1.5m`).
   - See [ROOM_MULTI_PARTICIPANT_REGRESSION.md](./ROOM_MULTI_PARTICIPANT_REGRESSION.md), [FRONTEND_PARITY_AUDIT.md](./FRONTEND_PARITY_AUDIT.md), and [FRONTEND_USER_GUIDE.md](./FRONTEND_USER_GUIDE.md).
+
+## Video Conferencing Auto-Camera & Grid Fix (2026-12-20, `staging-deploy` commit `4c94cd7`)
+- **Fixed:** Changed `ClientDemoPage`, `VoicePlaygroundPage`, and standalone `MediaRoom` to auto-enable camera and microphone independently on join; built responsive participant-synchronized `<VideoGrid>` (`frontend/src/components/VideoGrid.tsx`) and `<TrackVideo>` (`playground/src/components/MediaRoom.tsx`) using official LiveKit `track.attach(el)` / `track.detach(el)` (required for `adaptiveStream: true`); added `syncExistingTracks()` on connect/reconnect, `ended` track watchers for mid-session revocation/unplug, `classifyMediaError()`, separate `cameraError`/`micError` state, room-identity guards on all event listeners, and `Turn Off Camera` / `Turn On Camera` controls.
+- **Staging deploys:** Console + Demo `6b26d583a93fb1dae1f02d5c`, Playground `6b26d582e1be28b35c54c176`.
+- **Verified:** SDK **6/6**, backend regression **11 passed, 1 skipped** (SQLite; unchanged backend), live staging Playwright **10/10 passed** across `video-conferencing-fix.spec.ts`, `multi-participant-regression.spec.ts`, `yourvideo-e2e.spec.ts`, and `livekit-screen-and-recovery.spec.ts` (virtual browser media; physical webcam/mic remains pending manual test).

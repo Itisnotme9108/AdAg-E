@@ -68,6 +68,18 @@ Date: 2026-12-19
 
 See [ROOM_MULTI_PARTICIPANT_REGRESSION.md](./ROOM_MULTI_PARTICIPANT_REGRESSION.md) and [FRONTEND_PARITY_AUDIT.md](./FRONTEND_PARITY_AUDIT.md) for root causes and details.
 
+## Video Conferencing Auto-Camera & Grid Fix (2026-12-20, `staging-deploy` commit `4c94cd7`)
+| Check | Target | Result |
+| --- | --- | --- |
+| SDK (`@yourvideo/client-sdk`) | `typecheck`, `build`, `vitest run` | **PASS — 6/6 tests (`733ms`)** |
+| Frontend (`@yourvideo/frontend`) | `tsc -b && vite build` | **PASS** (`index-CFkxDJBF.js`, deployed `6b26d583a93fb1dae1f02d5c`) |
+| Playground (`@yourvideo/playground`) | `tsc -b && vite build` | **PASS** (`index-B8JZxWem.js`, deployed `6b26d582e1be28b35c54c176`) |
+| Backend unit/regression (SQLite) | `test_multi_participant_regression.py` + `test_adapters.py` | **PASS — 11 passed, 1 skipped (`2.15s`)** (unchanged backend) |
+| Live staging Client Demo 10-step video E2E | `tests/e2e/video-conferencing-fix.spec.ts` #1 | **PASS (`1.9m`)** — auto-cam on join (`1280×720` local on A & B, no click), remote video A←B `320×180` & B←A `640×360`, A off→placeholder, A on→restored live video, B off/on→A, independent mic mute leaves cam ON, B leave→1 tile, Carol 3rd peer joins with auto-cam |
+| Live staging Playground video E2E | `tests/e2e/video-conferencing-fix.spec.ts` #2 | **PASS (`29.9s`)** — auto-cam on join, bidirectional remote video, camera off/on toggle |
+| Live staging full regression | `yourvideo-e2e.spec.ts` (4/4), `livekit-screen-and-recovery.spec.ts` (3/3), `multi-participant-regression.spec.ts` (1/1) | **PASS — 8/8 passed** (10/10 total across staging suites; initial `waitForLiveVideo()` race resolved before first decoded frame and transient network blips resolved on rerun) |
+| Physical webcam/microphone | Real hardware verification | **Pending manual validation** (automated Playwright runs Chromium virtual video/audio devices) |
+
 ## Guided Physical-Device Manual Checklist (Pending)
 1. Open Playground in two real browsers/devices (laptop + phone or two tabs with real mic/cam).
 2. Join the same room → grant browser mic/camera prompts → enable mic & camera on both.
